@@ -33,7 +33,8 @@ final class MarkdownPreview: PreviewPane {
     private(set) var page: MarkdownPage?
     private(set) var palette: String?
     private(set) var isRendering = false
-    private var followAfterRender = false
+    private enum Follow { case caret, viewport }
+    private var followAfterRender: Follow?
     private var sourceOffset = 0
     private var size: CGFloat { (split ? 16 : 18) + (editor?.readingDelta ?? 0) }
     var readingOffset: Int {
@@ -193,12 +194,14 @@ final class MarkdownPreview: PreviewPane {
         pending?.cancel()
         pending = nil
         isRendering = false
-        followAfterRender = false
+        followAfterRender = nil
     }
 
     func refresh(delay: Int = 0, pageIndex: Int? = nil, follow: Bool = false, alignTop: Bool = false) {
-        cancel()
         guard measure > 0 else { return }
+        // A restyle leaves pending links and source scrolls intact.
+        if follow || pageIndex != nil || alignTop { cancel() }
+        else { pending?.cancel() }
         isRendering = true
         pending = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
@@ -206,16 +209,17 @@ final class MarkdownPreview: PreviewPane {
             defer {
                 if !Task.isCancelled {
                     isRendering = false
-                    if followAfterRender {
-                        followAfterRender = false
-                        followCaret()
+                    if let target = followAfterRender {
+                        followAfterRender = nil
+                        if target == .caret { followCaret() }
+                        else { sourceScrolled() }
                     }
                 }
             }
             guard let editor, let store = editor.textStorage, !editor.hasMarkedText() else { return }
             if follow {
                 sourceOffset = editor.selectedRange().location
-                followAfterRender = false
+                if followAfterRender == .caret { followAfterRender = nil }
             }
             let snapshot = MarkdownPage(store.mutableString, near: sourceOffset, page: pageIndex)
             let folder = (editor.delegate as? LeafDocument)?.fileURL?.deletingLastPathComponent()
@@ -292,7 +296,8 @@ final class MarkdownPreview: PreviewPane {
         perform(#selector(sourceScrolled), with: nil, afterDelay: 0.085)
     }
     @objc private func sourceScrolled() {
-        guard !isRendering, let editor, editor.markdownPreview === self, !editor.hasMarkedText(), let lm = editor.textLayoutManager,
+        if isRendering { followAfterRender = .viewport; return }
+        guard let editor, editor.markdownPreview === self, !editor.hasMarkedText(), let lm = editor.textLayoutManager,
               let store = lm.textContentManager, let viewport = lm.textViewportLayoutController.viewportRange else { return }
         go(to: store.offset(from: store.documentRange.location, to: viewport.location))
     }
@@ -327,7 +332,7 @@ final class MarkdownPreview: PreviewPane {
     }
     func followCaret() {
         guard split, let editor, !editor.hasMarkedText() else { return }
-        if isRendering { followAfterRender = true; return }
+        if isRendering { followAfterRender = .caret; return }
         go(to: editor.selectedRange().location, alignTop: false)
     }
     func go(to offset: Int, alignTop: Bool = true) {

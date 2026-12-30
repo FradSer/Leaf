@@ -69,11 +69,19 @@ private let examples = URL(fileURLWithPath: #filePath).deletingLastPathComponent
     let store = try #require(lm.textContentManager)
     let first = store.offset(from: store.documentRange.location, to: viewport.location)
     try #require(first > 100)
+    // A scroll can finish while the previous page is being styled.
+    pane.refresh(delay: 80)
     NotificationCenter.default.post(name: NSScrollView.didEndLiveScrollNotification, object: editor.enclosingScrollView)
+    for _ in 0..<200 where pane.isRendering { try await Task.sleep(for: .milliseconds(10)) }
     pane.reader.textLayoutManager?.textViewportLayoutController.layoutViewport()
     #expect(abs(pane.readingOffset - first) < 60)
+    // AppKit coalesces line deltas in an offscreen window. Establish a known
+    // second viewport, then let a phase-less wheel event trigger the sync.
+    editor.scrollRangeToVisible((source as NSString).range(of: "Point 257"))
+    lm.textViewportLayoutController.layoutViewport()
+    #expect(abs(pane.readingOffset - first) < 60)
     let wheel = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
-                                     wheel1: -118, wheel2: 0, wheel3: 0))
+                                     wheel1: -3, wheel2: 0, wheel3: 0))
     editor.enclosingScrollView?.scrollWheel(with: try #require(NSEvent(cgEvent: wheel)))
     var start = first
     for _ in 0..<150 {
@@ -242,6 +250,15 @@ private final class ParagraphCounter: NSObject, NSTextContentStorageDelegate {
     let source = try #require(split.arrangedSubviews.first)
     #expect(source.frame.width >= 350 && source.frame.width <= 400)
     #expect(pane.userFraction == nil)
+    let originalWidth = source.frame.width
+    let scale = NSMenuItem()
+    scale.tag = 16
+    editor.scaleText(scale)
+    #expect(source.frame.width > originalWidth)
+    #expect(pane.userFraction == nil)
+    scale.tag = 0
+    editor.scaleText(scale)
+    #expect(abs(source.frame.width - originalWidth) <= 1)
     let view = try #require(pane.subviews.flatMap(\.subviews).compactMap { $0 as? NSScrollView }.first)
     let indicator = try #require(pane.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }.first { $0.title.hasSuffix("%") })
     let fit = view.magnification
@@ -270,6 +287,10 @@ private final class ParagraphCounter: NSObject, NSTextContentStorageDelegate {
     #expect(abs(view.magnification - fit) < 0.001)
     split.setPosition(530, ofDividerAt: 0)
     #expect(pane.userFraction != nil)
+    var theme = Theme()
+    theme.mono = try #require(MonoFont.installed().first { $0.name != nil })
+    editor.applyInk(theme)
+    #expect(abs(source.frame.width - 530) <= 1)
     editor.toggleDiagrams(nil)
     let reopened = try await openPreview(window, editor: editor)
     #expect(abs(source.frame.width - 530) <= 1)

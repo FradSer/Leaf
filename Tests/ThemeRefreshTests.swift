@@ -64,6 +64,24 @@ import Testing
         #expect(editor.string == source)
     }
 
+    @Test func fontChangeKeepsCrossPageLinkNavigation() async throws {
+        let source = String(repeating: "A morning on the coast.\n\n", count: 2_500) + "# Last lighthouse"
+        let (window, editor) = try openEditor("md", source)
+        defer { editor.cancelPreview(); window.close() }
+        editor.toggleReading(nil)
+        let pane = try await ready(editor)
+        let last = try #require(pane.page?.count) - 1
+        try #require(last > 1)
+        var theme = Theme()
+        theme.mono = try #require(MonoFont.installed().first { $0 != editor.mono })
+        pane.followLink("last-lighthouse")
+        editor.applyInk(theme)
+        for _ in 0..<300 where pane.page?.index != last { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(pane.page?.index == last)
+        #expect(pane.reader.headings["last-lighthouse"] != nil)
+        #expect(editor.selectedRange().location == 0)
+    }
+
     @Test func recolorKeepsRequestedPage() async throws {
         let source = String(repeating: "A morning on the coast.\n\n", count: 1_100) + "# End"
         let (window, editor) = try openEditor("md", source)

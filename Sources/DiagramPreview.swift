@@ -87,6 +87,13 @@ final class DiagramPreview: PreviewPane {
 
     required init?(coder: NSCoder) { nil }
 
+    func sourceMetricsChanged() {
+        guard userFraction == nil, let displayed, displayed.kind == .mermaid,
+              let page = (canvas.subviews.first as? VectorDiagram)?.documentView else { return }
+        sizedBlock = nil
+        sizePreview(page: page.frame.size, source: displayed.source)
+    }
+
     // Measure short blocks once. A divider moved by mouse or accessibility wins.
     private func sizePreview(page: CGSize = .zero, source: String = "") {
         guard sizedBlock != index, userFraction == nil, let split = superview as? NSSplitView else { return }

@@ -413,6 +413,7 @@ final class LeafEditor: NSTextView {
         }
         if scroll.rulersVisible != visible { scroll.rulersVisible = visible }
         fitPage()
+        tools.preview?.sourceMetricsChanged()
     }
 
     func moveToOffset(_ offset: Int, alignTop: Bool = false) {

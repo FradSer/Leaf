@@ -71,13 +71,24 @@ enum DemoSession {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    private lazy var settings = SettingsController()
-    @objc func showSettings(_ sender: Any?) { settings.showWindow(sender) }
+    private var settings: SettingsController?
+    @objc func showSettings(_ sender: Any?) {
+        if settings == nil { settings = SettingsController() }
+        settings?.showWindow(sender)
+    }
+    @objc private func fontsChanged(_ note: Notification) {
+        // A temporarily deactivated font should come back when re-enabled.
+        let theme = Theme(defaults: .standard)
+        if theme != Theme.current { theme.apply() }
+        settings?.reloadFonts()
+    }
 
     func applicationShouldOpenUntitledFile(_ sender: NSApplication) -> Bool {
         !DemoSession.enabled && Benchmark.input == nil
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
+        NotificationCenter.default.addObserver(self, selector: #selector(fontsChanged(_:)),
+            name: NSFont.fontSetChangedNotification, object: nil)
         if let input = Benchmark.input {
             Task { @MainActor in await Benchmark.run(input) }
         } else if let url = DemoSession.target {

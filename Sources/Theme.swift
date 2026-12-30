@@ -129,7 +129,6 @@ struct Theme: Equatable {
 
     @MainActor static private(set) var current = Theme(defaults: .standard)
     @MainActor func apply() {
-        save(to: .standard)
         Self.current = self
         NSApp.appearance = appearance
         NotificationCenter.default.post(name: .leafTheme, object: nil)

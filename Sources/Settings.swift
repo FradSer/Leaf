@@ -49,8 +49,6 @@ final class SettingsController: NSWindowController {
         }
         mono.widthAnchor.constraint(equalTo: dark.widthAnchor).isActive = true
         reloadFonts()
-        NotificationCenter.default.addObserver(self, selector: #selector(reloadFonts),
-            name: NSFont.fontSetChangedNotification, object: nil)
         window.contentView = form
         window.setContentSize(form.fittingSize)
         window.center()
@@ -59,16 +57,11 @@ final class SettingsController: NSWindowController {
 
     required init?(coder: NSCoder) { nil }
 
-    @objc private func reloadFonts() {
+    func reloadFonts() {
         fonts = MonoFont.installed()
         mono.removeAllItems()
         mono.addItems(withTitles: fonts.map(\.title))
-        var theme = Theme.current
-        if !fonts.contains(theme.mono) {
-            theme.mono = .system
-            theme.apply()
-        }
-        show(theme)
+        show(.current)
     }
 
     @objc private func change(_ sender: NSControl) {
@@ -80,6 +73,7 @@ final class SettingsController: NSWindowController {
             if fonts.indices.contains(mono.indexOfSelectedItem) { theme.mono = fonts[mono.indexOfSelectedItem] }
         }
         show(theme)
+        theme.save(to: .standard)
         theme.apply()
     }
 

@@ -155,11 +155,11 @@ import Testing
         let width = ruler.ruleThickness
         let offset = NSRange(location: 0, length: 0)
         editor.insertText("\n", replacementRange: offset)
-        await Task.yield()
+        for _ in 0..<100 where ruler.ruleThickness == width { try await Task.sleep(for: .milliseconds(5)) }
         #expect(editor.lines.count == 10_000)
         #expect(ruler.ruleThickness > width)
         editor.insertText("", replacementRange: NSRange(location: 0, length: 1))
-        await Task.yield()
+        for _ in 0..<100 where ruler.ruleThickness != width { try await Task.sleep(for: .milliseconds(5)) }
         #expect(editor.lines.count == 9_999)
         #expect(ruler.ruleThickness == width)
     }
