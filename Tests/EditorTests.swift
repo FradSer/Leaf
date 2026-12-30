@@ -263,6 +263,70 @@ private final class LayoutCounter: NSObject, NSTextLayoutManagerDelegate {
     #expect(editor.textStorage?.mutableString.substring(from: source.utf16.count) == "文a")
 }
 
+@Test(arguments: [true, false]) @MainActor func undoInSlicedParagraphKeepsViewport(indexed: Bool) throws {
+    let prefix = indexed ? String(repeating: "落日 🌅 ", count: 1_200_000)
+                         : String(repeating: "x", count: LineMap.limit)
+    let source = "[\"" + prefix + "\",\r\n" + String(repeating: "{\"ok\":true},\n", count: 5_000) + "0]\n"
+    let (window, editor) = try openEditor("json", source)
+    defer { window.close() }
+    let doc = LeafDocument()
+    editor.delegate = doc
+    defer { withExtendedLifetime(doc) {} }
+    let undo = try #require(editor.undoManager)
+    undo.groupsByEvent = false
+    let layout = try #require(editor.textLayoutManager)
+    let content = try #require(layout.textContentManager)
+    let counter = LayoutCounter()
+    layout.delegate = counter
+    func flush() {
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+    }
+    window.makeFirstResponder(editor)
+    flush()
+    for location in [0, prefix.utf16.count / 2 + 16] {
+        editor.moveToOffset(location)
+        flush()
+        undo.beginUndoGrouping()
+        editor.insertText("文aaa文aaa文aaa文aaa", replacementRange: editor.selectedRange())
+        editor.breakUndoCoalescing()
+        undo.endUndoGrouping()
+        flush()
+    }
+    editor.moveToOffset(editor.lines.length)
+    flush()
+    for redo in [false, false, true, true, false, false] {
+        counter.count = 0
+        if redo { undo.redo() } else { undo.undo() }
+        flush()
+        let range = try #require(layout.textViewportLayoutController.viewportRange)
+        #expect(content.offset(from: content.documentRange.location, to: range.endLocation) == editor.lines.length)
+        #expect(editor.selectedRange().location == editor.lines.length)
+        #expect(counter.count < 2_000)
+    }
+    // Scroll away from the caret. The same passage should still be in view
+    // after several pairs of history operations above it.
+    editor.scrollRangeToVisible(NSRange(location: prefix.utf16.count * 3 / 4, length: 0))
+    flush()
+    let before = try #require(layout.textViewportLayoutController.viewportRange)
+    let center = content.offset(from: content.documentRange.location, to: before.location)
+        + content.offset(from: before.location, to: before.endLocation) / 2
+    #expect(center < prefix.utf16.count)
+    for _ in 0..<3 {
+        undo.redo()
+        flush()
+        undo.undo()
+        flush()
+        let range = try #require(layout.textViewportLayoutController.viewportRange)
+        #expect(content.offset(from: content.documentRange.location, to: range.location) <= center)
+        #expect(center <= content.offset(from: content.documentRange.location, to: range.endLocation))
+        #expect(editor.selectedRange().location == editor.lines.length)
+    }
+    let storage = try #require(editor.textStorage as? PagedStorage)
+    #expect(storage.data(bom: false) == Data(source.utf8))
+}
+
 @Test @MainActor func singleLineLayoutAfterEdits() throws {
     let text = String(repeating: "x", count: 511) + "👩🏽‍💻" + String(repeating: "z", count: 20_000)
     let (window, editor) = try openEditor("json", text)

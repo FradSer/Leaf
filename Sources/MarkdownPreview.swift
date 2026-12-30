@@ -396,19 +396,6 @@ final class ReadingText: NSTextView, NSTextLayoutManagerDelegate {
         return (index, y - visibleRect.minY)
     }
 
-    func lineY(at index: Int) -> CGFloat? {
-        guard let window else { return nil }
-        let rect = firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil)
-        return rect.height > 0 ? convert(window.convertFromScreen(rect), from: nil).minY : nil
-    }
-
-    func place(_ index: Int, inset: CGFloat) {
-        guard index > 0 else { scroll(.zero); return }
-        scrollRangeToVisible(NSRange(location: index, length: 0))
-        textLayoutManager?.textViewportLayoutController.layoutViewport()
-        if let y = lineY(at: index) { scroll(NSPoint(x: 0, y: max(0, y - inset))) }
-    }
-
     override func clicked(onLink link: Any, at charIndex: Int) {
         guard let url = link as? URL else { return }
         if url.relativeString.hasPrefix("#") {

@@ -1,5 +1,21 @@
 import AppKit
 
+extension NSTextView {
+    func lineY(at index: Int) -> CGFloat? {
+        guard let window else { return nil }
+        let rect = firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil)
+        return rect.height > 0 ? convert(window.convertFromScreen(rect), from: nil).minY : nil
+    }
+
+    func place(_ index: Int, inset: CGFloat?) {
+        guard index > 0 else { scroll(.zero); return }
+        scrollRangeToVisible(NSRange(location: index, length: 0))
+        guard let inset else { return }
+        textLayoutManager?.textViewportLayoutController.layoutViewport()
+        if let y = lineY(at: index) { scroll(NSPoint(x: visibleRect.minX, y: max(0, y - inset))) }
+    }
+}
+
 final class LeafScroll: NSScrollView {
     // AppKit can advance to the other pane before the find bar closes.
     // Keep the searched pane active without taking focus from other controls.
@@ -107,10 +123,30 @@ final class LeafEditor: NSTextView {
     @objc private func storageChanged(_ note: Notification) {
         guard let store = note.object as? NSTextStorage, store.editedMask.contains(.editedCharacters) else { return }
         diagramAnchor = nil
+        // Before TextKit adjusts the selection, translate the visible position
+        // through an undo above the viewport. A group can contain several edits.
+        let delta = store.changeInLength
+        if hasLongLines, wraps, let undoManager, undoManager.isUndoing || undoManager.isRedoing,
+           store.editedRange.location != NSNotFound, NSMaxRange(store.editedRange) - delta < documentStorage.viewportStart {
+            if undoAnchor == nil, let anchor = reflowAnchor {
+                if anchor.location == selectedRange().location {
+                    undoAnchor = (anchor.location, nil)
+                } else {
+                    // Repeatedly centering the first visible slice would drift
+                    // up a screen on every pair of undo and redo operations.
+                    let rect = visibleRect
+                    let index = characterIndexForInsertion(at: NSPoint(x: rect.midX, y: rect.midY))
+                    if index != NSNotFound { undoAnchor = (index, rect.height / 2) }
+                }
+            }
+            undoAnchor?.index += delta
+        } else {
+            undoAnchor = nil
+        }
         let wasAvailable = lines.available
         let previousCount = lines.count
         documentStorage.layoutLines = nil
-        lines.edit(store.mutableString, range: store.editedRange, delta: store.changeInLength)
+        lines.edit(store.mutableString, range: store.editedRange, delta: delta)
         if hasLongLines || lines.available && lines.count == 1 {
             documentStorage.layoutLines = lines
         }
@@ -177,8 +213,19 @@ final class LeafEditor: NSTextView {
     }
     private var painted: NSRange?
     private var diagramAnchor: (range: NSRange, y: CGFloat)?
+    private var undoAnchor: (index: Int, inset: CGFloat?)?
 
     override func layout() {
+        // Rebuild the height estimate before revealing the anchor. Starting at
+        // the old Y offset can force a walk through every slice of a long line.
+        if let anchor = undoAnchor {
+            undoAnchor = nil
+            if (0...lines.length).contains(anchor.index) {
+                scroll(.zero)
+                textLayoutManager?.textViewportLayoutController.layoutViewport()
+                place(anchor.index, inset: anchor.inset)
+            }
+        }
         super.layout()
         // The clip view can scroll before TextKit installs the new viewport.
         if painted != nil { paintViewport() }

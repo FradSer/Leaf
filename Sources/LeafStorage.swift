@@ -39,7 +39,7 @@ final class LeafStorage: NSTextContentStorage {
     private var largeParagraph: Paragraph?
     private var indexedGroups = [Int: Group]()
 
-    private var viewportStart: Int {
+    var viewportStart: Int {
         guard let viewport = textLayoutManagers.first?.textViewportLayoutController.viewportRange else { return 0 }
         return offset(from: documentRange.location, to: viewport.location)
     }
