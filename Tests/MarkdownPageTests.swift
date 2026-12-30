@@ -59,3 +59,31 @@ private let strideUnits = 20_480
         #expect(copy.utf8.elementsEqual(value.utf8))
     }
 }
+
+@Test func markdownNestedFenceAtPageSeam() {
+    let examples = [
+        "- ```swift\n  let sample = 1\n\n  print(sample)\n  ```\n",
+        "10. ~~~text\n    🌊\n\n    # literal\n    ~~~\n",
+        "> - ```swift\n>   // 🌅\n>\n>   let x = 42\n>   ```\n",
+        "```\n~~~mermaid\nflowchart TD\n\nA --> B\n~~~\n```\n"
+    ]
+    for example in examples {
+        for separator in ["\n", "\r", "\r\n"] {
+            let block = example.replacingOccurrences(of: "\n", with: separator)
+            let lead = String(repeating: "x", count: strideUnits - 14) + separator + separator
+            let source = (lead + block + String(repeating: "end\n", count: 1_200)) as NSString
+            let start = MarkdownPage(source, near: lead.utf16.count)
+            let end = MarkdownPage(source, near: lead.utf16.count + block.utf16.count - 1)
+            #expect(start.index == end.index, "\(example.debugDescription), \(separator.debugDescription)")
+        }
+    }
+}
+
+@Test func markdownSeamAfterPreviousClosingFence() {
+    let lead = "```swift\n" + String(repeating: "x", count: strideUnits - 28) + "\n```\n\n"
+    let block = "~~~mermaid\nflowchart LR\n\nA --> B\n~~~\n"
+    let source = (lead + block + String(repeating: "end\n", count: 1_200)) as NSString
+    let start = MarkdownPage(source, near: lead.utf16.count)
+    let end = MarkdownPage(source, near: lead.utf16.count + block.utf16.count - 1)
+    #expect(start.index == end.index)
+}

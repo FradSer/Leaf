@@ -47,44 +47,40 @@ struct MarkdownPage: Sendable {
     // Headings and blank lines inside fenced code are literal. Close the block
     // on this page where possible, or start the next page at its opening line.
     private static func avoidingFences(in text: NSString, near cut: Int) -> Int {
+        guard text.range(of: "```", options: .literal).location != NSNotFound ||
+              text.range(of: "~~~", options: .literal).location != NSNotFound else { return cut }
+        var open: (start: Int, fence: MarkdownFence)?
         var units = [UInt16](repeating: 0, count: text.length)
         text.getCharacters(&units, range: NSRange(location: 0, length: text.length))
-        var open: (start: Int, mark: UInt16, width: Int, quotes: Int, bare: Bool)?
-        for i in units.indices where units[i] == 10 || units[i] == 13 {
-            let line = i + 1
-            if open == nil && line >= cut { break }
-            var pos = line, quotes = 0
-            while pos < units.count {
-                let limit = min(units.count, pos + 3)
-                while pos < limit, units[pos] == 32 { pos += 1 }
-                guard pos < units.count, units[pos] == 62 else { break }
-                quotes += 1
-                pos += 1
-                if pos < units.count, units[pos] == 32 || units[pos] == 9 { pos += 1 }
+        var line = 0, candidate = false, fallback = cut
+        for i in units.indices {
+            let c = units[i]
+            if c == 96 || c == 126 {
+                if i >= line + 2, units[i - 1] == c, units[i - 2] == c { candidate = true }
+                continue
             }
-            guard pos + 2 < units.count else { continue }
-            let mark = units[pos]
-            guard mark == 96 || mark == 126 else { continue }
-            let width = units[pos...].prefix { $0 == mark }.count
-            guard width >= 3 else { continue }
-            let tail = units[(pos + width)...].prefix { $0 != 10 && $0 != 13 }
-            let bare = tail.allSatisfy { $0 == 32 || $0 == 9 }
-            if let f = open {
-                if mark == f.mark, width >= f.width, quotes == f.quotes, bare {
-                    let n = tail.endIndex
-                    let crlf = n + 1 < units.count && units[n] == 13 && units[n + 1] == 10
-                    let end = n + (crlf ? 2 : 1)
-                    if end > cut { return end < units.count ? end : f.start }
-                    open = nil
+            guard c == 10 || c == 13 else { continue }
+            if open == nil && line >= cut { break }
+            defer { line = i + 1; candidate = false }
+            // The first line may be a suffix. Only trust complete lines.
+            guard candidate, line > 0,
+                  let fence = MarkdownFence.parse(String(decoding: units[line..<i], as: UTF16.self),
+                                                  in: open?.fence) else { continue }
+            if let block = open {
+                guard fence.closes(block.fence) else {
+                    // An unmatched bare marker may close a block begun before
+                    // the sample. Keep the next tagged block intact either way.
+                    if block.fence.info.isEmpty, !fence.info.isEmpty { fallback = min(fallback, line) }
                     continue
                 }
-                // A bare marker may close a block that began before the sample.
-                guard f.bare, !bare, line < cut, width >= f.width else { continue }
-            }
-            if mark != 96 || !tail.contains(96) { open = (line, mark, width, quotes, bare) }
+                let end = i + (c == 13 && i + 1 < units.count && units[i + 1] == 10 ? 2 : 1)
+                if end > cut { return end < units.count ? end : block.start }
+                open = nil
+                fallback = cut
+            } else { open = (line, fence) }
         }
-        if let open, !open.bare { return open.start }
-        return cut
+        if let open, !open.fence.info.isEmpty { return open.start }
+        return fallback
     }
 
     init(_ source: NSString, near offset: Int, page: Int? = nil) {
@@ -147,6 +143,9 @@ struct MarkdownStyle {
     var mono = MonoFont.system
     private var colors: [NSColor] { ink.colors }
 
+    // Foundation Markdown counts only CR, LF and CRLF as source line breaks.
+    private static let otherBreaks = CharacterSet(charactersIn: "\u{85}\u{2028}\u{2029}")
+
     @concurrent func render(_ page: MarkdownPage) async throws -> sending ReadingCopy {
         try Task.checkCancellation()
         let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .full,
@@ -157,7 +156,9 @@ struct MarkdownStyle {
         try Task.checkCancellation()
         let source = input as NSString
         var lines = LineMap()
-        lines.edit(source, range: NSRange(location: 0, length: source.length), delta: source.length)
+        let lineSource = source.rangeOfCharacter(from: Self.otherBreaks).location == NSNotFound
+            ? source : source.components(separatedBy: Self.otherBreaks).joined(separator: " ") as NSString
+        lines.edit(lineSource, range: NSRange(location: 0, length: source.length), delta: source.length)
         let key = NSAttributedString.Key(AttributeScopes.FoundationAttributes.PresentationIntentAttribute.name)
         let notes = Footnotes(source: source, parsed: parsed, lines: lines, key: key)
         if let protected = notes.protected {
@@ -322,8 +323,12 @@ struct MarkdownStyle {
             } else {
                 let title = column != nil && row == 0
                 parsed.enumerateAttributes(in: span, options: .longestEffectiveRangeNotRequired) { attrs, part, _ in
-                    let value = plain.substring(with: part)
-                    if let image = attrs[.imageURL] as? URL, let url = localImage(image) {
+                    var value = plain.substring(with: part)
+                    let image = attrs[.imageURL] as? URL
+                    if let image, value == "\u{fffc}" {
+                        value = image.lastPathComponent.isEmpty ? "图片" : image.lastPathComponent
+                    }
+                    if let image, let url = localImage(image) {
                         let media = MarkdownMedia(.image(url, value), width: width - inset, ink: ink, source: sourceOffset)
                         output.hasMedia = true
                         text.append(NSAttributedString(attachment: media))
@@ -338,7 +343,7 @@ struct MarkdownStyle {
                 return
             }
             if !notes.numbers.isEmpty, case .paragraph = kind {
-                notes.link(text, output: &output, size: size, color: colors[3])
+                notes.link(text, source: source, start: lineStart, output: &output, size: size, color: colors[3])
             }
             if heading > 0 {
                 let slug = raw.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0.isWhitespace }
@@ -441,6 +446,7 @@ private struct Footnotes {
     private static let reference = try! NSRegularExpression(pattern: #"\[\^[^\s\]]{1,64}\]"#)
     var numbers: [String: Int] = [:]
     var protected: String?
+    private var positions = IndexSet()
 
     init(source: NSString, parsed: NSAttributedString, lines: LineMap, key: NSAttributedString.Key) {
         guard source.contains("[^") else { return }
@@ -454,31 +460,45 @@ private struct Footnotes {
             code.insert(integersIn: pos.startLine...max(pos.startLine, pos.endLine))
         }
         let value = NSMutableString(string: source)
-        var positions = [Int]()
         for match in definitions where !code.contains(lines.line(at: match.range.location) + 1) {
             let label = source.substring(with: match.range(at: 1))
             if numbers[label] == nil { numbers[label] = numbers.count + 1 }
-            positions.append(match.range(at: 1).location)
+            positions.insert(match.range(at: 1).location)
         }
         for index in positions.reversed() { value.insert("\\", at: index) }
         if !positions.isEmpty { protected = value as String }
     }
 
-    func link(_ value: NSMutableAttributedString, output: inout ReadingCopy, size: CGFloat, color: NSColor) {
-        let source = value.string as NSString
-        let matches = Self.reference.matches(in: source as String, range: NSRange(location: 0, length: source.length))
-        for match in matches.reversed() {
-            let r = match.range
-            guard let number = numbers[source.substring(with: r)], value.attribute(.backgroundColor, at: r.location,
-                effectiveRange: nil) == nil else { continue }
-            let definition = r.location == 0 && NSMaxRange(r) < source.length && source.character(at: NSMaxRange(r)) == 58
+    func link(_ value: NSMutableAttributedString, source: NSString, start: Int,
+              output: inout ReadingCopy, size: CGFloat, color: NSColor) {
+        var cursor = start, delta = 0
+        for match in Self.reference.matches(in: value.string, range: NSRange(location: 0, length: value.length)) {
+            let r = NSRange(location: match.range.location + delta, length: match.range.length)
+            let token = value.mutableString.substring(with: r)
+            guard let number = numbers[token] else { continue }
+            // Markdown removes escapes and joins soft breaks. Match the original
+            // markers in order so adjacent definitions retain separate targets.
+            let original = source.range(of: token, options: .literal,
+                                        range: NSRange(location: cursor, length: source.length - cursor))
+            guard original.location != NSNotFound else { continue }
+            cursor = NSMaxRange(original)
+            var begin = original.location
+            while begin > start, source.character(at: begin - 1) == 92 { begin -= 1 }
+            guard (original.location - begin).isMultiple(of: 2),
+                  value.attribute(.link, at: r.location, effectiveRange: nil) == nil,
+                  value.attribute(.backgroundColor, at: r.location, effectiveRange: nil) == nil else { continue }
+            let definition = positions.contains(original.location)
+            if definition, r.location > 0, value.mutableString.character(at: r.location - 1) == 32 {
+                value.mutableString.replaceCharacters(in: NSRange(location: r.location - 1, length: 1), with: "\n")
+            }
             let label = definition ? "note-\(number)" : "reference-\(number)"
-            if output.headings[label] == nil { output.headings[label] = output.text.length }
+            if output.headings[label] == nil { output.headings[label] = output.text.length + r.location }
             let slug = definition ? "reference-\(number)" : "note-\(number)"
             let marker = NSAttributedString(string: "[\(number)]", attributes: [
                 .font: NSFont.systemFont(ofSize: size * (definition ? 0.89 : 0.72), weight: .medium),
                 .foregroundColor: color, .baselineOffset: definition ? 0 : size * 0.3, .link: URL(string: "#" + slug)!])
             value.replaceCharacters(in: r, with: marker)
+            delta += marker.length - r.length
         }
     }
 }

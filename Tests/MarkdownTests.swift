@@ -294,3 +294,102 @@ private func markdown(_ source: String, width: CGFloat = 648, theme: Int = 0) as
     #expect(DiagramPreview.maximumZoom(for: NSSize(width: 4012, height: 12)) >= 128)
     #expect(DiagramPreview.maximumZoom(for: NSSize(width: 560, height: 700)) == 16)
 }
+
+@Test func markdownFootnotesPreserveLiteralsAndExistingLinks() async throws {
+    let source = #"正文[^n]，\[^n]，[原文 [^n]](https://example.org)，`[^n]`"# + "\r\n\r\n[^n]: 说明"
+    let copy = try await markdown(source)
+    let linked = (copy.text.string as NSString).range(of: "原文 [^n]")
+    try #require(linked.location != NSNotFound)
+    #expect((copy.text.attribute(.link, at: NSMaxRange(linked) - 1, effectiveRange: nil) as? URL)?.host == "example.org")
+    #expect(copy.text.string == "正文[1]，[^n]，原文 [^n]，[^n]\n[1]: 说明")
+}
+
+@Test func markdownFormattedAltMakesOneAttachment() async throws {
+    let copy = try await markdown("![**深圳湾** 的 `早晨`](Leaf-Light.png)")
+    #expect(copy.text.string == "\u{fffc}")
+    let media = try #require(copy.text.attribute(.attachment, at: 0, effectiveRange: nil) as? MarkdownMedia)
+    guard case .image(_, let alt) = media.content else { Issue.record("Expected an image"); return }
+    #expect(alt == "深圳湾 的 早晨")
+}
+
+@Test func markdownSourcePositionsWithUnicodeAndCRLF() async throws {
+    let source = "🌅\u{2028}e\u{301}\u{85}🧑🏽‍🔬\r\n\r\n- [x] 完成\r\n\r\n~~~mermaid\r\nflowchart LR\r\nA --> B\r\n~~~"
+    let copy = try await markdown(source)
+    #expect(copy.text.string.contains("☑\t完成"))
+    #expect(copy.anchors.last?.source == (source as NSString).range(of: "~~~mermaid").location)
+}
+
+@Test @MainActor func markdownLastPageRequestWinsDuringReflow() async throws {
+    let source = "# First\n\n" + String(repeating: "🌅 **high** tide\r\n\r\n", count: 2_600) + "# End"
+    let (window, editor) = try openEditor("md", source)
+    defer { editor.cancelPreview(); window.close() }
+    editor.toggleReading(nil)
+    let pane = try await ready(window, editor)
+    let last = try #require(pane.page?.count) - 1
+    try #require(last > 1)
+    pane.showPage(1)
+    pane.showPage(0)
+    _ = try await ready(window, editor)
+    #expect(pane.page?.index == 0)
+    pane.showPage(1)
+    pane.followLink("first")
+    _ = try await ready(window, editor)
+    #expect(pane.page?.index == 0)
+    pane.showPage(last)
+    let larger = NSMenuItem()
+    larger.tag = 1
+    editor.scaleText(larger)
+    _ = try await ready(window, editor)
+    #expect(pane.page?.index == last && pane.reader.string.hasSuffix("End"))
+    #expect(editor.string == source && editor.selectedRange().location == 0)
+}
+
+@Test func markdownAdjacentFootnotesHaveSeparateTargets() async throws {
+    let copy = try await markdown("甲[^a] 和乙[^b]\n\n[^a]: 甲的说明\n[^b]: 乙的说明")
+    #expect(copy.text.string == "甲[1] 和乙[2]\n[1]: 甲的说明\n[2]: 乙的说明")
+    let second = try #require(copy.headings["note-2"])
+    #expect(second == (copy.text.string as NSString).range(of: "[2]:").location)
+}
+
+@Test @MainActor func markdownFindsPunctuatedHeadingAcrossPages() async throws {
+    let page = String(repeating: "正文和图表 🌊\r\n\r\n", count: 2_200)
+    let source = "[跳转](#标题测试)\n\n" + page + "# 标**题**测试\n\n" + page + "# 标题测试"
+    let (window, editor) = try openEditor("md", source)
+    defer { editor.cancelPreview(); window.close() }
+    editor.toggleReading(nil)
+    let pane = try await ready(window, editor)
+    let first = MarkdownPage(source as NSString, near: (source as NSString).range(of: "# 标**题").location)
+    let link = try #require(pane.reader.textStorage?.attribute(.link, at: 0, effectiveRange: nil) as? URL)
+    pane.reader.clicked(onLink: link, at: 0)
+    for _ in 0..<400 where pane.page?.index == 0 { try await Task.sleep(for: .milliseconds(5)) }
+    #expect(pane.page?.index == first.index)
+    #expect(pane.reader.headings["标题测试"] != nil)
+    #expect(editor.selectedRange().location == 0)
+}
+
+@Test func markdownImagesWithoutAltHaveReadableFallbacks() async throws {
+    let copy = try await markdown("![](Leaf-Light.png)\n\n![](https://example.invalid/cloud.png)")
+    let media = try #require(copy.text.attribute(.attachment, at: 0, effectiveRange: nil) as? MarkdownMedia)
+    guard case .image(_, let alt) = media.content else { Issue.record("Expected an image"); return }
+    #expect(alt == "Leaf-Light.png")
+    #expect(copy.text.string == "\u{fffc}\ncloud.png")
+    #expect((copy.text.attribute(.link, at: copy.text.length - 1, effectiveRange: nil) as? URL)?.host == "example.invalid")
+}
+
+@Test func markdownLiteralAndLiveMediaAfterPageSeam() async throws {
+    let prefix = String(repeating: "🌅", count: 10_230) + "\r\n\r\n"
+    let sample = "```\r\n~~~mermaid\r\nflowchart LR\r\n\r\nA --> B\r\n~~~\r\n```\r\n"
+    let live = "> - ~~~mermaid\r\n>   flowchart LR\r\n>   C --> D\r\n>   ~~~\r\n"
+    let source = prefix + sample + "\r\n" + live + String(repeating: "\r\n正文", count: 1_100)
+    let page = MarkdownPage(source as NSString, near: prefix.utf16.count)
+    let style = MarkdownStyle(ink: Ink.all[0], size: 18, width: 360, directory: nil)
+    let literal = try await style.render(page)
+    #expect(literal.text.string.contains("A --> B") && !literal.hasMedia)
+    let diagram = try #require(DiagramBlock.find(in: source, mode: Mode.all[1]).first)
+    let next = try await style.render(MarkdownPage(source as NSString, near: diagram.offset))
+    let index = (next.text.string as NSString).range(of: "\u{fffc}").location
+    try #require(index != NSNotFound)
+    let media = try #require(next.text.attribute(.attachment, at: index, effectiveRange: nil) as? MarkdownMedia)
+    #expect(media.sourceOffset == (prefix + sample + "\r\n").utf16.count)
+    #expect(media.sourceOffset == diagram.offset)
+}

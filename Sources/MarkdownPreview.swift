@@ -31,6 +31,8 @@ final class MarkdownPreview: PreviewPane {
     private var reflow: (index: Int, inset: CGFloat)?
     private var anchors: [(source: Int, rendered: Int)] = []
     private(set) var page: MarkdownPage?
+    private var requestedPage: Int?
+    private var pageIndex: Int { requestedPage ?? page?.index ?? 0 }
     private(set) var palette: String?
     private(set) var isRendering = false
     private enum Follow { case caret, viewport }
@@ -141,7 +143,7 @@ final class MarkdownPreview: PreviewPane {
     }
 
     func updateControls() {
-        let count = page?.count ?? 1, index = page?.index ?? 0
+        let count = page?.count ?? 1, index = pageIndex
         let paged = count > 1
         previous.isHidden = !paged
         position.isHidden = !paged
@@ -193,6 +195,7 @@ final class MarkdownPreview: PreviewPane {
         linkSearch = nil
         pending?.cancel()
         pending = nil
+        requestedPage = nil
         isRendering = false
         followAfterRender = nil
     }
@@ -202,6 +205,8 @@ final class MarkdownPreview: PreviewPane {
         // A restyle leaves pending links and source scrolls intact.
         if follow || pageIndex != nil || alignTop { cancel() }
         else { pending?.cancel() }
+        // A resize or text zoom restarts layout without changing the destination.
+        if let pageIndex { requestedPage = pageIndex; updateControls() }
         isRendering = true
         pending = Task { [weak self] in
             if delay > 0 { try? await Task.sleep(for: .milliseconds(delay)) }
@@ -209,6 +214,7 @@ final class MarkdownPreview: PreviewPane {
             defer {
                 if !Task.isCancelled {
                     isRendering = false
+                    if requestedPage != nil { requestedPage = nil; updateControls() }
                     if let target = followAfterRender {
                         followAfterRender = nil
                         if target == .caret { followCaret() }
@@ -221,6 +227,7 @@ final class MarkdownPreview: PreviewPane {
                 sourceOffset = editor.selectedRange().location
                 if followAfterRender == .caret { followAfterRender = nil }
             }
+            let pageIndex = requestedPage
             let snapshot = MarkdownPage(store.mutableString, near: sourceOffset, page: pageIndex)
             let folder = (editor.delegate as? LeafDocument)?.fileURL?.deletingLastPathComponent()
             do {
@@ -249,6 +256,7 @@ final class MarkdownPreview: PreviewPane {
                 if keepSelection { reader.setSelectedRange(selection) }
                 anchors = rendered.anchors
                 page = snapshot
+                requestedPage = nil
                 palette = style.ink.name
                 updateControls()
                 layoutSubtreeIfNeeded()
@@ -302,9 +310,16 @@ final class MarkdownPreview: PreviewPane {
         go(to: store.offset(from: store.documentRange.location, to: viewport.location))
     }
 
+    private func stopPageTurn() {
+        guard requestedPage != nil else { return }
+        cancel()
+        updateControls()
+    }
+
     // Search only on a link click, keeping a single candidate page in memory.
     // Verify the parsed heading so examples inside code remain inert.
     func followLink(_ name: String) {
+        stopPageTurn()
         linkSearch?.cancel()
         if let target = reader.headings[name] {
             sourceOffset = anchors.last { $0.rendered <= target }?.source ?? sourceOffset
@@ -313,13 +328,21 @@ final class MarkdownPreview: PreviewPane {
         }
         guard let page, page.count > 1, let editor,
               let token = name.split(separator: "-").max(by: { $0.count < $1.count }) else { return }
+        // Formatting or punctuation inside a heading can split its slug in
+        // the source. Use a bounded hint, then verify the actual parsed slug.
+        let word = String(token)
+        let hint = word.unicodeScalars.prefix(24).map { NSRegularExpression.escapedPattern(for: String($0)) }
+        let marked = try? NSRegularExpression(pattern: hint.joined(separator: #"[\p{P}\p{S}]*+"#),
+                                              options: .caseInsensitive)
         let style = MarkdownStyle(ink: editor.ink, size: size, width: measure, directory: nil, mono: editor.mono)
         linkSearch = Task { [weak self] in
             for i in 0..<page.count where i != page.index {
                 await Task.yield()
                 guard let self, !Task.isCancelled, let source = self.editor?.textStorage?.mutableString else { return }
                 let candidate = MarkdownPage(source, near: 0, page: i)
-                guard candidate.text.localizedCaseInsensitiveContains(String(token)),
+                let span = NSRange(location: 0, length: candidate.range.length)
+                guard candidate.text.localizedCaseInsensitiveContains(word) ||
+                      marked?.firstMatch(in: candidate.text, range: span) != nil,
                       let copy = try? await style.render(candidate),
                       let target = copy.headings[name],
                       let anchor = copy.anchors.last(where: { $0.rendered <= target }),
@@ -336,21 +359,22 @@ final class MarkdownPreview: PreviewPane {
         go(to: editor.selectedRange().location, alignTop: false)
     }
     func go(to offset: Int, alignTop: Bool = true) {
+        stopPageTurn()
         sourceOffset = offset
         if page?.contains(offset) == true {
             reveal(offset, alignTop: alignTop)
         } else { refresh(alignTop: alignTop) }
     }
     func showPage(_ index: Int) {
-        guard let page, index >= 0, index < page.count, index != page.index else { return }
+        guard let page, index >= 0, index < page.count, index != pageIndex else { return }
         refresh(pageIndex: index)
     }
     @objc private func turn(_ sender: NSButton) {
-        showPage((page?.index ?? 0) + (sender === previous ? -1 : 1))
+        showPage(pageIndex + (sender === previous ? -1 : 1))
     }
     @objc private func goToPage() {
         guard let window, let page else { return }
-        window.askForPosition("前往预览页", label: "页码", current: page.index + 1,
+        window.askForPosition("前往预览页", label: "页码", current: pageIndex + 1,
                               maximum: page.count) { [weak self] number in
             self?.showPage(number - 1)
         }
