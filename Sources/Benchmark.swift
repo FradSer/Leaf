@@ -146,14 +146,21 @@ enum Benchmark {
             }
             var usage = rusage()
             getrusage(RUSAGE_SELF, &usage)
-            // Check undo and byte identity outside the timed samples.
-            for _ in 0..<3 { manager.undo() }
+            // The second and third groups edit far above the current viewport.
+            // Commit each undo separately so deferred layout is included.
+            var undos = [UInt64]()
+            for _ in 0..<3 {
+                let before = now()
+                manager.undo()
+                display()
+                undos.append(now() - before)
+            }
             guard !manager.canUndo, try doc.data(ofType: "public.plain-text") == original else {
                 throw CocoaError(.fileWriteUnknown)
             }
             var result: [String: Any] = [
                 "ready_ns": ready, "open_ns": ready - start, "utf16": count, "lines": lineCount,
-                "mode": editor.mode.suffix, "jump_ns": jumps, "edits_ns": entries,
+                "mode": editor.mode.suffix, "jump_ns": jumps, "edits_ns": entries, "undo_ns": undos,
                 "viewports": viewports, "encode_ns": encoding, "peak_rss": usage.ru_maxrss
             ]
             if initial > 0 {

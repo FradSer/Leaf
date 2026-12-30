@@ -72,7 +72,7 @@ def run(exe, file, preview=False):
 
 
 def report(runs, output):
-    fields = ["launch", "open", "insert", "commit", "jump", "encode"]
+    fields = ["launch", "open", "insert", "commit", "jump", "encode", "undo"]
     with (output / "summary.csv").open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(["file", "bytes", "lines", "launches", "edits"] +
@@ -83,6 +83,7 @@ def report(runs, output):
             columns = [[s[k] for s in samples] for k in ("launch_ns", "open_ns")]
             columns += [[e[i] for e in edits] for i in range(2)]
             columns += [[j for s in samples for j in s["jump_ns"]], [s["encode_ns"] for s in samples]]
+            columns.append([t for s in samples for t in s["undo_ns"]])
             values = [round(t / 1e6, 3) for c in columns for t in (statistics.median(c), p95(c))]
             writer.writerow([name, samples[0]["bytes"], samples[0]["lines"], len(samples), len(edits)] +
                             values + [round(max(s["peak_rss"] for s in samples) / MIB, 1), samples[0]["indexed"]])

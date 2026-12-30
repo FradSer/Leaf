@@ -125,6 +125,6 @@ build/Leaf.app/Contents/MacOS/Leaf --check
 /usr/bin/python3 Tools/benchmark.py --runs 3 --documents --preview --out build/NotebookPreview
 ```
 
-性能测试使用临时文件，每份文稿启动独立进程，在开头、中间和结尾各输入 16 个字符，计时后撤销并核对原始字节。`build/Performance` 保存原始样本和汇总。`launch` 从创建进程计至首个窗口提交，`open` 从应用内打开文件计至同一时间点，`insert` 仅计文本插入，`commit` 包含插入、布局和窗口绘制提交。测量范围不含物理键盘和显示器扫描延迟。
+性能测试使用临时文件，每份文稿启动独立进程，在开头、中间和结尾各输入 16 个字符，然后分别撤销三组输入并核对原始字节。`build/Performance` 保存原始样本和汇总。`launch` 从创建进程计至首个窗口提交，`open` 从应用内打开文件计至同一时间点，`insert` 仅计文本插入，`commit` 包含插入、布局和窗口绘制提交，`undo` 从撤销一组输入计至该次绘制提交。测量范围不含物理键盘和显示器扫描延迟。
 
 `--documents` 生成约 322 MiB 的固定测试数据，涵盖多语言 Markdown、144 MiB 日志和约 100 MiB 的单行 JSON。带 `--preview` 时只生成 Markdown。用 `--only 64MiB.md` 可单独测试最长的文稿。输出目录中的 `manifest.json` 记录实际字节数和 SHA-256，`samples.json` 为逐次数据，`summary.csv` 为汇总。
