@@ -29,7 +29,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
     private(set) var markdown: MarkdownPreview?
     private var manualSplit: CGFloat?
     private var markdownSplit: CGFloat?
-    private var narrowWidth: CGFloat?
+    private var expandedFrame: (original: NSRect, split: NSRect)?
     private(set) var isFocused = false
 
     func install(_ editor: LeafEditor, window: NSWindow, root: NSView) {
@@ -46,6 +46,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         toolbar.centeredItemIdentifiers = [modesID]
         window.toolbar = toolbar
         toolbar.isVisible = true
+        updateMinimum(window)
         format.addItems(withTitles: Mode.all.map { $0.name })
         format.action = #selector(chooseLanguage(_:))
         format.target = self
@@ -136,10 +137,21 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         window.contentView = split
         split.addArrangedSubview(root)
         split.addArrangedSubview(pane)
-        if window.frame.width < 720 { narrowWidth = window.frame.width }
-        window.minSize = NSSize(width: 720, height: 320)
-        if window.frame.width < 720 {
-            window.setContentSize(NSSize(width: 720, height: max(320, split.frame.height)))
+        let original = window.frame
+        updateMinimum(window)
+        if !window.styleMask.contains(.fullScreen),
+           original.width < window.minSize.width || original.height < window.minSize.height {
+            // Use frame coordinates for both axes. setContentSize adds title-bar height.
+            var frame = original
+            frame.size.width = max(frame.width, window.minSize.width)
+            frame.size.height = max(frame.height, window.minSize.height)
+            frame.origin.y = original.maxY - frame.height
+            if let screen = window.screen?.visibleFrame {
+                frame.origin.x = max(screen.minX, min(frame.minX, screen.maxX - frame.width))
+                frame.origin.y = max(screen.minY, min(frame.minY, screen.maxY - frame.height))
+            }
+            window.setFrame(frame, display: true)
+            expandedFrame = (original, window.frame)
         }
         pane.startSplit(in: split, userFraction: fraction)
         window.makeFirstResponder(editor)
@@ -152,13 +164,11 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         if anchor != nil, !editor.lines.available { editor.scroll(.zero) }
         root.removeFromSuperview()
         window.contentView = root
-        window.minSize = NSSize(width: 460, height: 300)
-        if let narrowWidth, window.frame.width == 720 && !window.styleMask.contains(.fullScreen) {
-            var frame = window.frame
-            frame.size.width = narrowWidth
-            window.setFrame(frame, display: true)
+        updateMinimum(window)
+        if let expandedFrame, window.frame == expandedFrame.split, !window.styleMask.contains(.fullScreen) {
+            window.setFrame(expandedFrame.original, display: true)
         }
-        narrowWidth = nil
+        expandedFrame = nil
         root.layoutSubtreeIfNeeded()
         if let anchor {
             resetEstimatedHeight(editor)
@@ -280,10 +290,26 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         if marker.toolTip != help { marker.toolTip = help }
         if marker.isEnabled != available { marker.isEnabled = available }
     }
+    private func updateMinimum(_ window: NSWindow) {
+        let split = preview != nil || markdown?.split == true
+        let frame = split ? NSSize(width: 720, height: 320) : NSSize(width: 460, height: 300)
+        // Some toolbar configurations add their height to minSize. Read back
+        // the effective minimum so focus and appearance changes use one frame.
+        window.minSize = frame
+        let extra = window.minSize.height - frame.height
+        if extra > 0 { window.minSize = NSSize(width: frame.width, height: frame.height - extra) }
+    }
     func toggleFocus() {
         guard let window = editor?.window else { return }
         isFocused.toggle()
+        // Hiding the toolbar shrinks some windows by its height. At the
+        // minimum size only the inverse resize succeeds, causing drift.
+        let frame = window.frame
         window.toolbar?.isVisible = !isFocused
+        updateMinimum(window)
+        if window.frame != frame && !window.styleMask.contains(.fullScreen) {
+            window.setFrame(frame, display: true)
+        }
         glass.isHidden = isFocused || markdown?.split == false
         root?.additionalSafeAreaInsets = NSEdgeInsets(top: 0, left: 0, bottom: isFocused ? 0 : 68, right: 0)
         markdown?.updateControls()

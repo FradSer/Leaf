@@ -431,3 +431,56 @@ private func deepDocument() -> (source: String, previous: Int, last: Int) {
     #expect(pane.displayedKind == .mermaid)
     try verifyBar()
 }
+
+@Test @MainActor func compactWindowResumesItsFrameAfterPreview() throws {
+    let (window, editor) = try openEditor("md", "📚\n")
+    defer { editor.cancelPreview(); window.close() }
+    window.minSize = NSSize(width: 460, height: 300)
+    for size in [NSSize(width: 460, height: 300), NSSize(width: 820, height: 300)] {
+        window.setFrame(NSRect(origin: .zero, size: size), display: false)
+        window.center()
+        let initial = window.frame
+        for mode in [0, 1] {
+            if mode == 0 { editor.toggleMarkdown(nil) } else { editor.toggleDiagrams(nil) }
+            window.contentView?.layoutSubtreeIfNeeded()
+            #expect(window.frame.width >= 720 && window.frame.height >= 320)
+            #expect(window.frame.maxY == initial.maxY)
+            #expect(editor.dismissPreview())
+            #expect(window.frame == initial)
+        }
+    }
+}
+
+@Test @MainActor func focusAndPreviewPreserveCompactDocumentGeometry() throws {
+    _ = NSApplication.shared
+    let document = LeafDocument()
+    document.makeWindowControllers()
+    defer { document.close() }
+    let window = try #require(document.presentationWindow)
+    let editor = try #require(document.editor)
+    editor.selectMode(1)
+    editor.replaceContents(with: try Source(Data("# Title\n\nA 🌿 note".utf8)))
+    let selection = NSRange(location: 2, length: 5)
+    editor.setSelectedRange(selection)
+    window.setFrame(NSRect(x: 0, y: 0, width: 460, height: 300), display: false)
+    window.center()
+    let compact = window.frame
+    for split in [false, true] {
+        if split { editor.toggleMarkdown(nil) }
+        let frame = window.frame
+        #expect(frame.size == window.minSize)
+        editor.setPreviewTheme(Ink.dusk)
+        #expect(window.frame == frame)
+        editor.toggleFocusView(nil)
+        #expect(window.toolbar?.isVisible == false)
+        #expect(window.frame == frame)
+        #expect(editor.dismissPreview())
+        #expect(window.toolbar?.isVisible == true)
+        editor.setPreviewTheme(Ink.dawn)
+        #expect(window.frame == frame)
+        if split { #expect(editor.dismissPreview()) }
+        #expect(window.frame == compact)
+        #expect(editor.selectedRange() == selection)
+        #expect(window.firstResponder === editor)
+    }
+}

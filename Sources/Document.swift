@@ -137,6 +137,7 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
     private(set) var editor: LeafEditor?
     private var bom = false
     private var duplicateName: String?
+    private var editorURL: URL?
     // AppKit owns the document title menu, locking, autosave and version history.
     // Benchmarks undo temporary insertions and must never write their input.
     override class var autosavesInPlace: Bool { Benchmark.input == nil }
@@ -221,13 +222,15 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
         didSet {
             guard fileURL != oldValue else { return }
             Task { @MainActor [weak self] in
-                guard let editor = self?.editor, let url = self?.fileURL else { return }
-                if oldValue?.lastPathComponent != url.lastPathComponent,
-                   oldValue != nil || self?.duplicateName != url.lastPathComponent {
-                    let index = Mode.detect(url)
-                    if editor.mode.suffix != Mode.all[index].suffix { editor.selectMode(index) }
-                }
-                if oldValue?.deletingLastPathComponent() != url.deletingLastPathComponent() {
+                // Initial delivery and several rapid renames can coalesce. Compare
+                // with the path the editor actually opened, preserving manual modes.
+                guard let self, let editor, let url = fileURL, url != editorURL else { return }
+                let previous = editorURL
+                editorURL = url
+                let index = Mode.detect(url)
+                let changed = previous.map { Mode.detect($0) != index } ?? (duplicateName != url.lastPathComponent)
+                if changed, editor.mode.suffix != Mode.all[index].suffix { editor.selectMode(index) }
+                if previous?.deletingLastPathComponent() != url.deletingLastPathComponent() {
                     editor.markdownPreview?.refresh()
                 }
             }
@@ -268,7 +271,6 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
                               styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 460, height: 300)
         let standalone = preview != nil || Benchmark.input != nil
         window.tabbingMode = standalone ? .disallowed : .automatic
         window.tabbingIdentifier = "Leaf.Documents"
@@ -298,7 +300,8 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
         let view = LeafEditor(usingTextLayoutManager: true)
         editor = view
         view.delegate = self
-        let location = fileURL ?? displayName.map { URL(fileURLWithPath: $0) }
+        editorURL = fileURL
+        let location = editorURL ?? displayName.map { URL(fileURLWithPath: $0) }
         view.install(in: window, root: root, scroll: scroll, modeID: Mode.detect(location), preview: preview)
         loadText()
         window.center()

@@ -144,3 +144,21 @@ private func withFolder(_ body: (URL) async throws -> Void) async throws {
         #expect(!doc.isDocumentEdited)
     }
 }
+
+@Test @MainActor func openingKeepsAnImmediateManualModeChoice() async throws {
+    try await withFolder { directory in
+        let doc = try makeDocument(directory.appendingPathComponent("script.md"), contents: Data("# Title".utf8))
+        defer { doc.close() }
+        let view = try #require(doc.editor)
+        view.selectMode(Mode.detect(URL(fileURLWithPath: "/tmp/note.swift")))
+        await Task.yield()
+        #expect(view.mode.suffix == "swift")
+        let renamed = directory.appendingPathComponent("renamed.markdown")
+        try FileManager.default.moveItem(at: try #require(doc.fileURL), to: renamed)
+        doc.fileURL = renamed
+        await Task.yield()
+        #expect(view.mode.suffix == "swift")
+        #expect(view.string == "# Title")
+        #expect(!doc.isDocumentEdited)
+    }
+}
