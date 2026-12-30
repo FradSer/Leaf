@@ -10,7 +10,7 @@ import Testing
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
     let root = try #require(window.contentView)
-    let scroll = SourceScroll(frame: root.bounds)
+    let scroll = LeafScroll(frame: root.bounds)
     scroll.autoresizingMask = [.width, .height]
     root.addSubview(scroll)
     let editor = LeafEditor(usingTextLayoutManager: true)

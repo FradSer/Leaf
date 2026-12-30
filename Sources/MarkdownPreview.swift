@@ -1,25 +1,11 @@
 import AppKit
 
-// The find bar can return focus to the hidden source in a read-only window.
-private final class ReadingScroll: NSScrollView {
-    override var isFindBarVisible: Bool {
-        didSet {
-            guard oldValue, !isFindBarVisible else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let window, !isHiddenOrHasHiddenAncestor, !isFindBarVisible else { return }
-                if let current = window.firstResponder as? NSView, !current.isHiddenOrHasHiddenAncestor { return }
-                window.makeFirstResponder(documentView)
-            }
-        }
-    }
-}
-
 /// A read-only TextKit 2 surface. Editing, marked text, undo and saving continue
 /// to belong to the original LeafEditor, even in reading mode.
 final class MarkdownPreview: PreviewPane {
     let split: Bool
     let reader = ReadingText(usingTextLayoutManager: true)
-    private let scroll = ReadingScroll()
+    private let scroll = LeafScroll()
     private let glass = NSGlassEffectView()
     private let previous = NSButton()
     private let next = NSButton()

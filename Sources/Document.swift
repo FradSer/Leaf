@@ -279,7 +279,7 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
         if let preview { window.appearance = Ink.all[preview].appearance }
         let root = NSView(frame: rect)
         window.contentView = root
-        let scroll = SourceScroll(frame: root.bounds)
+        let scroll = LeafScroll(frame: root.bounds)
         scroll.translatesAutoresizingMaskIntoConstraints = false
         scroll.automaticallyAdjustsContentInsets = false
         scroll.clipsToBounds = true

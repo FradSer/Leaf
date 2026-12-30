@@ -20,6 +20,29 @@ import Testing
 private let examples = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     .appendingPathComponent("Examples")
 
+@Test @MainActor func dismissingFindRestoresTheSearchedPane() async throws {
+    let (window, editor) = try openEditor("md", "# Title\n\nTest **text**.\n")
+    defer { editor.cancelPreview(); window.close() }
+    window.initialFirstResponder = editor
+    editor.toggleMarkdown(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
+    let pane = try #require(editor.markdownPreview)
+    let find = NSMenuItem()
+    find.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
+    for view in [editor as NSTextView, pane.reader] {
+        let scroll = try #require(view.enclosingScrollView)
+        window.makeFirstResponder(view)
+        view.performTextFinderAction(find)
+        for _ in 0..<50 where window.firstResponder === view { try await Task.sleep(for: .milliseconds(10)) }
+        let field = try #require(window.firstResponder as? NSTextView)
+        try #require(scroll.isFindBarVisible && field !== view)
+        field.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        for _ in 0..<50 where window.firstResponder !== view { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!scroll.isFindBarVisible)
+        #expect(window.firstResponder === view)
+    }
+}
+
 @Test @MainActor func readingKeepsTheParagraphAndSelectionWhileZooming() async throws {
     let source = (1...110).map { "## Point \($0)\n\nObservation \($0) at low tide." }.joined(separator: "\n\n")
     let (window, editor) = try openEditor("md", source)

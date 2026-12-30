@@ -1,7 +1,21 @@
 import AppKit
 
-// A wheel without gesture phases does not send didEndLiveScroll.
-final class SourceScroll: NSScrollView {
+final class LeafScroll: NSScrollView {
+    // AppKit can advance to the other pane before the find bar closes.
+    // Keep the searched pane active without taking focus from other controls.
+    override var isFindBarVisible: Bool {
+        didSet {
+            guard oldValue, !isFindBarVisible else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let window, !isHiddenOrHasHiddenAncestor, !isFindBarVisible,
+                      let documentView, window.firstResponder !== documentView else { return }
+                if let current = window.firstResponder as? NSView, !current.isHiddenOrHasHiddenAncestor,
+                   !(current is LeafEditor || current is ReadingText) { return }
+                window.makeFirstResponder(documentView)
+            }
+        }
+    }
+    // A wheel without gesture phases does not send didEndLiveScroll.
     override func scrollWheel(with event: NSEvent) {
         super.scrollWheel(with: event)
         if event.phase.isEmpty, event.momentumPhase.isEmpty {
@@ -312,9 +326,9 @@ final class LeafEditor: NSTextView {
     }
     @discardableResult func dismissPreview() -> Bool { tools.dismissMode() }
     override func cancelOperation(_ sender: Any?) {
-        if hasMarkedText() || enclosingScrollView?.isFindBarVisible == true || !dismissPreview() {
-            super.cancelOperation(sender)
-        }
+        if hasMarkedText() { super.cancelOperation(sender) }
+        else if enclosingScrollView?.isFindBarVisible == true { enclosingScrollView?.isFindBarVisible = false }
+        else if !dismissPreview() { super.cancelOperation(sender) }
     }
     @objc func toggleFocusView(_ sender: Any?) { tools.toggleFocus() }
     func cancelPreview() {
