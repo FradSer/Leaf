@@ -153,3 +153,18 @@ private func mode(_ suffix: String) -> Mode {
         }
     }
 }
+
+@Test func numericTokensPreserveSignRadixAndSeparators() throws {
+    let examples: [(String, String, [String])] = [
+        ("json", #"{"e":-1.25e-3,"s":"-8.5","z":-0,"a":[5,2E+9]}"#, ["-1.25e-3", "-0", "5", "2E+9"]),
+        ("geojson", #"{"type":"Point","coordinates":[-122.4194,37.7749,-3]}"#, ["-122.4194", "37.7749", "-3"]),
+        ("swift", "let n = [1_024, 0xCA_FE, 0o755, 0b1010_0110, 1.2e-3, 0x1.8p+2]",
+         ["1_024", "0xCA_FE", "0o755", "0b1010_0110", "1.2e-3", "0x1.8p+2"]),
+        ("swift", "let r2 = 3...5; foo($1, $23, a3, 42) // 0o755", ["3", "5", "42"])
+    ]
+    for (suffix, line, expected) in examples {
+        let lexer = try #require(Lexer(mode(suffix)))
+        let numbers = lexer.scan(line).filter { $0.role == 6 }.map { (line as NSString).substring(with: $0.range) }
+        #expect(numbers == expected)
+    }
+}

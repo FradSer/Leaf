@@ -77,8 +77,9 @@ struct Lexer {
                      (5, #"\x60[^\x60\r\n]+\x60"#), (4, #"\*\*[^*\r\n]+\*\*"#),
                      (3, #"\[[^\[\]\r\n]+\]\([^)\r\n]*\)"#), (6, #"^[ \t]*(?:[-*+]|\d+\.)[ \t]"#)]
         case "json":
+            let decimal = #"(?<![\w.])-?(?:0|[1-9][0-9]*+)(?:\.[0-9]++)?(?:[eE][+-]?[0-9]++)?(?![\w.])"#
             rules = [(7, slash), (3, #""(?:\\[^\r\n]|[^"\\\r\n])*"(?=[ \t]*:)"#),
-                     (5, quotes), (4, #"\b(?:null|true|false)\b"#), (6, number)]
+                     (5, quotes), (4, #"\b(?:null|true|false)\b"#), (6, decimal)]
         case "config":
             rules = [(7, hash), (3, #"^[ \t]*[A-Za-z0-9_.-]+(?=[ \t]*[:=])|^\[[^\]\r\n]+\]"#),
                      (5, quotes), (4, #"(?i:\b(?:null|true|false|yes|no)\b)"#), (6, number)]
@@ -99,7 +100,8 @@ struct Lexer {
             rules = [(7, #"--[^\r\n]*"#), (5, quotes), (4, "(?i:" + words + ")"), (6, number)]
         default:
             // Swift's $0 and $12 are shorthand argument names.
-            let literal = mode.suffix == "swift" ? #"(?<!\$)"# + number : number
+            let swift = #"(?<!\$)\b(?:0x[0-9a-fA-F_]++(?:\.[0-9a-fA-F_]++)?(?:[pP][+-]?[0-9_]++)?|0o[0-7_]++|0b[01_]++|[0-9][0-9_]*+(?:\.[0-9_]++)?(?:[eE][+-]?[0-9_]++)?)\b"#
+            let literal = mode.suffix == "swift" ? swift : number
             rules = [(7, mode.style == "hash" ? hash : slash), (5, quotes), (4, words), (6, literal)]
             if mode.suffix == "swift" { rules.append((8, #"\b[A-Z]\w*"#)) }
             rules.append((3, #"\b[A-Za-z_]\w*(?=\()"#))
