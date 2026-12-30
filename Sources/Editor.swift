@@ -28,7 +28,8 @@ final class LeafEditor: NSTextView {
     var lineBreak = "\n"
     var hasBOM = false
     private var appliedInk: Ink?
-    private var deferredInk = false
+    private(set) var mono = Theme.current.mono
+    private var deferredInk: Theme?
     var ink: Ink { appliedInk ?? Ink.all[0] }
     private var caretLine = 0
 
@@ -99,7 +100,8 @@ final class LeafEditor: NSTextView {
         }
         tools.preview?.refresh(afterEdit: true)
         tools.markdown?.refresh(delay: store.length < 4_096 ? 60 : 110, follow: true)
-        if lines.available != wasAvailable {
+        if lines.available != wasAvailable ||
+            (showsNumbers && lines.count != previousCount && String(lines.count).count != String(previousCount).count) {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.isIncrementalSearchingEnabled = self.lines.available
@@ -205,11 +207,20 @@ final class LeafEditor: NSTextView {
         window?.appearance = index.flatMap { Ink.all[$0].appearance }
         applyInk()
     }
-    private func applyInk() {
-        deferredInk = hasMarkedText()
-        guard !deferredInk else { return }
-        let palette = previewInk.map { Ink.all[$0] } ?? Theme.current.ink(for: effectiveAppearance)
-        guard palette.name != appliedInk?.name else { return }
+    func applyInk(_ theme: Theme = .current) {
+        if hasMarkedText() { deferredInk = theme; return }
+        deferredInk = nil
+        let palette = previewInk.map { Ink.all[$0] } ?? theme.ink(for: effectiveAppearance)
+        let fontChanged = mono != theme.mono
+        if fontChanged {
+            mono = theme.mono
+            if !prose { reflowFont() }
+            else if showsNumbers { syncLineNumbers() }
+        }
+        guard palette.name != appliedInk?.name else {
+            if fontChanged { tools.markdown?.recolor() }
+            return
+        }
         appliedInk = palette
         let colors = palette.colors
         window?.backgroundColor = colors[0]
@@ -245,6 +256,7 @@ final class LeafEditor: NSTextView {
         let anchor = reflowAnchor
         if mode.style == "md" {
             applyFont()
+            if showsNumbers { syncLineNumbers() }
             invalidateTint()
         }
         fitPage()
@@ -266,7 +278,7 @@ final class LeafEditor: NSTextView {
     }
     private func applyFont() {
         let size = max(10, min(40, (prose ? 18 : 16) + zoomDelta))
-        font = prose ? .systemFont(ofSize: size) : .monospacedSystemFont(ofSize: size, weight: .regular)
+        font = prose ? .systemFont(ofSize: size) : mono.font(size: size)
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = prose ? 7 : 4
         if defaultParagraphStyle?.lineSpacing != paragraph.lineSpacing, let textStorage, textStorage.length > 0 {
@@ -286,6 +298,9 @@ final class LeafEditor: NSTextView {
             if !preview.split { return }
         }
         zoomDelta = sender.tag == 0 ? 0 : max(-4, min(22, zoomDelta + CGFloat(sender.tag)))
+        reflowFont()
+    }
+    private func reflowFont() {
         let anchor = reflowAnchor
         applyFont()
         syncLineNumbers()
@@ -393,9 +408,8 @@ final class LeafEditor: NSTextView {
                 scroll.hasVerticalRuler = true
                 ruler = numbers
             }
-            let digit = min(18, max(11, (font?.pointSize ?? 16) - 3))
-            ruler?.ruleThickness = max(49, 19 + CGFloat(String(lines.count).count) * digit * 0.68)
-            ruler?.needsDisplay = true
+            ruler?.configure(font: mono, size: min(18, max(11, (font?.pointSize ?? 16) - 3)),
+                             digits: String(lines.count).count)
         }
         if scroll.rulersVisible != visible { scroll.rulersVisible = visible }
         fitPage()
@@ -485,12 +499,12 @@ final class LeafEditor: NSTextView {
     // Composition can end without replacing the marked characters.
     override func unmarkText() {
         super.unmarkText()
-        if deferredInk { applyInk() }
+        if let deferredInk { applyInk(deferredInk) }
     }
     override func didChangeText() {
         super.didChangeText()
         updatePosition()
-        if deferredInk { applyInk() }
+        if let deferredInk { applyInk(deferredInk) }
     }
 
     // TextKit 2 may discard rendering attributes whenever a fragment is

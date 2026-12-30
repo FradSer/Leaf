@@ -224,10 +224,10 @@ final class MarkdownPreview: PreviewPane {
                 var style: MarkdownStyle
                 var rendered: ReadingCopy
                 repeat {
-                    style = MarkdownStyle(ink: editor.ink, size: size, width: measure, directory: folder)
+                    style = MarkdownStyle(ink: editor.ink, size: size, width: measure, directory: folder, mono: editor.mono)
                     rendered = try await style.render(snapshot)
                     try Task.checkCancellation()
-                } while style.ink.name != editor.ink.name
+                } while style.ink.name != editor.ink.name || style.mono != editor.mono
                 let reposition = page?.index != snapshot.index || pageIndex != nil || follow
                 let top = reader.visibleRect.minY
                 let position = reposition ? nil : reflow ?? reader.readingPosition
@@ -308,7 +308,7 @@ final class MarkdownPreview: PreviewPane {
         }
         guard let page, page.count > 1, let editor,
               let token = name.split(separator: "-").max(by: { $0.count < $1.count }) else { return }
-        let style = MarkdownStyle(ink: editor.ink, size: size, width: measure, directory: nil)
+        let style = MarkdownStyle(ink: editor.ink, size: size, width: measure, directory: nil, mono: editor.mono)
         linkSearch = Task { [weak self] in
             for i in 0..<page.count where i != page.index {
                 await Task.yield()

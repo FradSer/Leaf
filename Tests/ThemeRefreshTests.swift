@@ -14,6 +14,56 @@ import Testing
         return pane
     }
 
+    @Test(arguments: [false, true]) func fontChangeWaitsForComposition(commit: Bool) throws {
+        let (window, editor) = try openEditor("swift", "// ")
+        defer { window.close() }
+        window.makeFirstResponder(editor)
+        let original = editor.font
+        var theme = Theme()
+        theme.mono = try #require(MonoFont.installed().first { $0 != editor.mono })
+        editor.setMarkedText("ye", selectedRange: NSRange(location: 2, length: 0),
+                             replacementRange: NSRange(location: 3, length: 0))
+        editor.applyInk(theme)
+        #expect(editor.hasMarkedText())
+        #expect(editor.font == original)
+        if commit { editor.insertText("叶", replacementRange: editor.markedRange()) }
+        else { editor.unmarkText() }
+        #expect(!editor.hasMarkedText())
+        #expect(editor.font?.fontName == theme.mono.font(size: 16).fontName)
+        #expect(editor.string == (commit ? "// 叶" : "// ye"))
+        #expect(window.firstResponder === editor)
+    }
+
+    @Test func fontRefreshKeepsProseAndUpdatesInlineAndFencedCode() async throws {
+        let source = "Ordinary `inline` text.\n\n```swift\nlet tide = 42\n```"
+        let (window, editor) = try openEditor("md", source)
+        defer { editor.cancelPreview(); window.close() }
+        let prose = editor.font
+        var theme = Theme()
+        theme.mono = try #require(MonoFont.installed().first { $0.name != nil })
+        editor.toggleMarkdown(nil)
+        window.contentView?.layoutSubtreeIfNeeded()
+        editor.applyInk(theme)
+        let pane = try await ready(editor)
+        let text = try #require(pane.reader.textStorage)
+        func font(_ term: String) throws -> NSFont {
+            let location = text.mutableString.range(of: term).location
+            try #require(location != NSNotFound)
+            return try #require(text.attribute(.font, at: location, effectiveRange: nil) as? NSFont)
+        }
+        #expect(editor.font == prose)
+        #expect(try !font("Ordinary").isFixedPitch)
+        #expect(try font("inline").fontName == theme.mono.name)
+        #expect(try font("tide").fontName == theme.mono.name)
+        let selected = text.mutableString.range(of: "inline")
+        pane.reader.setSelectedRange(selected)
+        editor.applyInk(Theme())
+        _ = try await ready(editor)
+        #expect(try font("tide").fontName == MonoFont.system.font(size: 13).fontName)
+        #expect(pane.reader.selectedRange() == selected)
+        #expect(editor.string == source)
+    }
+
     @Test func recolorKeepsRequestedPage() async throws {
         let source = String(repeating: "A morning on the coast.\n\n", count: 1_100) + "# End"
         let (window, editor) = try openEditor("md", source)

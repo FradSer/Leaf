@@ -3,6 +3,20 @@ import AppKit
 // TextKit 2 draws text in its own layers. A vertical ruler stays grounded
 // in the scroll view and does not move when a long line scrolls horizontally.
 final class LineNumbers: NSRulerView {
+    private var normal = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+    private var active = NSFont.monospacedDigitSystemFont(ofSize: 13, weight: .semibold)
+    private var digit = NSSize.zero, boldDigit = NSSize.zero
+
+    func configure(font: MonoFont, size: CGFloat, digits: Int) {
+        normal = font == .system ? .monospacedDigitSystemFont(ofSize: size, weight: .regular) : font.font(size: size)
+        active = font == .system ? .monospacedDigitSystemFont(ofSize: size, weight: .semibold) : font.font(size: size, weight: .semibold)
+        digit = ("0" as NSString).size(withAttributes: [.font: normal])
+        boldDigit = ("0" as NSString).size(withAttributes: [.font: active])
+        let width = max(digit.width, boldDigit.width)
+        ruleThickness = max(49, 19 + ceil(CGFloat(digits) * width))
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         guard let editor = clientView as? LeafEditor else { return }
         let ink = editor.ink.colors
@@ -13,14 +27,9 @@ final class LineNumbers: NSRulerView {
               let viewport = layout.textViewportLayoutController.viewportRange else { return }
         let origin = convert(editor.textContainerOrigin, from: editor)
         let caret = editor.lines.line(at: editor.selectedRange().location)
-        let size = min(18, max(11, (editor.font?.pointSize ?? 16) - 3))
-        let normal = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
-        let active = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
         let regular: [NSAttributedString.Key: Any] = [.font: normal, .foregroundColor: ink[7]]
         let accent: [NSAttributedString.Key: Any] = [.font: active, .foregroundColor: ink[3]]
         // The digit advance is constant within each weight.
-        let digit = ("0" as NSString).size(withAttributes: regular)
-        let boldDigit = ("0" as NSString).size(withAttributes: accent)
         func drawNumber(_ number: Int, _ midY: CGFloat) {
             let label = String(number + 1) as NSString
             let selected = number == caret

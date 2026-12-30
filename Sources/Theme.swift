@@ -45,15 +45,52 @@ extension Notification.Name {
     static let leafTheme = Notification.Name("LeafPaletteDidChange")
 }
 
+/// Only names cross the boundary to the background Markdown renderer.
+struct MonoFont: Equatable, Sendable {
+    let name: String?
+    let title: String
+    static let system = MonoFont(name: nil, title: "系统等宽")
+
+    @MainActor static func installed(named preferred: String? = nil) -> [MonoFont] {
+        let manager = NSFontManager.shared
+        let available = manager.availableFontNames(with: .fixedPitchFontMask) ?? []
+        let names = preferred.map { preferred in available.filter { $0 == preferred } } ?? available
+        let families = Set(names.compactMap { NSFont(name: $0, size: 16)?.familyName })
+        return [.system] + families.sorted { $0.localizedStandardCompare($1) == .orderedAscending }.compactMap { family in
+            guard let font = manager.font(withFamily: family, traits: .fixedPitchFontMask, weight: 5, size: 16),
+                  names.contains(font.fontName), font.isFixedPitch else { return nil }
+            // A few CJK families advertise fixed pitch but vary the Latin advances.
+            let widths = ["i", "M", "0", " "].map { ($0 as NSString).size(withAttributes: [.font: font]).width }
+            guard let low = widths.min(), let high = widths.max(), low > 0, high - low < 0.05 else { return nil }
+            return MonoFont(name: font.fontName, title: family)
+        }
+    }
+
+    func font(size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont {
+        guard let name, let face = NSFont(name: name, size: size) else {
+            return .monospacedSystemFont(ofSize: size, weight: weight)
+        }
+        if weight >= .semibold,
+           let bold = CTFontCreateCopyWithSymbolicTraits(face, size, nil, .boldTrait, .boldTrait),
+           (bold as NSFont).isFixedPitch { return bold as NSFont }
+        return face
+    }
+}
+
 struct Theme: Equatable {
     enum Mode: Int { case system, light, dark }
     var mode = Mode.system
     var light = Ink.dawn
     var dark = Ink.dusk
+    var mono = MonoFont.system
 
     init() {}
 
-    init(defaults: UserDefaults) {
+    @MainActor init(defaults: UserDefaults) {
+        // A stale font name must never trigger a system font download.
+        if let name = defaults.string(forKey: "monoFont") {
+            mono = MonoFont.installed(named: name).last ?? .system
+        }
         func preferred(_ dark: Bool) -> Int {
             let value = defaults.integer(forKey: dark ? "darkTheme" : "lightTheme")
             if (1...Ink.all.count).contains(value), Ink.all[value - 1].isDark == dark { return value - 1 }
@@ -84,6 +121,7 @@ struct Theme: Equatable {
         return Ink.all[isDark ? dark : light]
     }
     func save(to defaults: UserDefaults) {
+        defaults.set(mono.name, forKey: "monoFont")
         defaults.set(light + 1, forKey: "lightTheme")
         defaults.set(dark + 1, forKey: "darkTheme")
         defaults.set(fixed.map { $0 + 1 } ?? 0, forKey: "themeChoice")

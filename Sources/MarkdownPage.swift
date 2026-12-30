@@ -144,6 +144,7 @@ struct MarkdownStyle {
     let size: CGFloat
     let width: CGFloat
     let directory: URL?
+    var mono = MonoFont.system
     private var colors: [NSColor] { ink.colors }
 
     @concurrent func render(_ page: MarkdownPage) async throws -> sending ReadingCopy {
@@ -317,7 +318,7 @@ struct MarkdownStyle {
                 }
                 code = true
                 text.append(ink.codeBlock(raw.hasSuffix("\n") ? String(raw.dropLast()) : raw,
-                                          language: language, size: size * 0.86))
+                                          language: language, size: size * 0.86, mono: mono))
             } else {
                 let title = column != nil && row == 0
                 parsed.enumerateAttributes(in: span, options: .longestEffectiveRangeNotRequired) { attrs, part, _ in
@@ -395,7 +396,7 @@ struct MarkdownStyle {
         let strong = title || heading > 0 || intent.contains(.stronglyEmphasized)
         let weight: NSFont.Weight = heading == 1 ? .bold : (strong ? .semibold : .regular)
         let code = intent.contains(.code)
-        let font: NSFont = code ? .monospacedSystemFont(ofSize: size * scale * 0.9, weight: weight)
+        let font: NSFont = code ? mono.font(size: size * scale * 0.9, weight: weight)
                                 : .systemFont(ofSize: size * scale, weight: weight)
         var result: Attributes = [.font: font, .foregroundColor: colors[code ? 5 : (quote ? 7 : 1)]]
         if code { result[.backgroundColor] = colors[1].withAlphaComponent(0.065) }
@@ -420,9 +421,9 @@ struct MarkdownStyle {
 }
 
 extension Ink {
-    func codeBlock(_ source: String, language: String, size: CGFloat) -> NSAttributedString {
+    func codeBlock(_ source: String, language: String, size: CGFloat, mono: MonoFont) -> NSAttributedString {
         let value = NSMutableAttributedString(string: source, attributes: [
-            .font: NSFont.monospacedSystemFont(ofSize: size, weight: .regular), .foregroundColor: colors[1]])
+            .font: mono.font(size: size), .foregroundColor: colors[1]])
         if let mode = Mode.all.first(where: { $0.names.contains(language) }), let lexer = Lexer(mode) {
             for hit in lexer.scan(source) {
                 value.addAttribute(.foregroundColor, value: colors[hit.role], range: hit.range)

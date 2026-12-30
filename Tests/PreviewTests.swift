@@ -178,6 +178,12 @@ private final class ParagraphCounter: NSObject, NSTextContentStorageDelegate {
         #expect(content.offset(from: content.documentRange.location, to: range.endLocation) > offset)
     }
     try expectVisible(previous)
+    var appearance = Theme()
+    appearance.mono = try #require(MonoFont.installed().first { $0.name != nil })
+    editor.applyInk(appearance)
+    try expectVisible(previous)
+    editor.applyInk(Theme())
+    try expectVisible(previous)
     pane.navigate(by: 1)
     try expectVisible(last)
     editor.moveToOffset(0)

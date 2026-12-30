@@ -58,8 +58,11 @@ import Testing
         let mode = try #require(views.compactMap { $0 as? NSSegmentedControl }.first)
         #expect(mode.segmentCount == 3)
         #expect(mode.selectedSegment == Theme.current.mode.rawValue)
-        let pickers = views.compactMap { $0 as? NSPopUpButton }
-        try #require(pickers.count == 2)
+        var pickers = views.compactMap { $0 as? NSPopUpButton }
+        try #require(pickers.count == 3)
+        let fonts = pickers.removeFirst()
+        #expect(fonts.itemTitles == MonoFont.installed().map(\.title))
+        #expect(fonts.titleOfSelectedItem == Theme.current.mono.title)
         #expect(pickers[0].selectedTag() == Theme.current.light)
         #expect(pickers[1].selectedTag() == Theme.current.dark)
         for (index, picker) in pickers.enumerated() {
@@ -77,6 +80,88 @@ import Testing
             }
         }
         #expect(Set(pickers.flatMap { $0.itemArray.map(\.tag) }) == Set(Ink.all.indices))
+    }
+
+    @Test func monospacedChoicesRoundTripAndRejectUnavailableOrProportionalFaces() throws {
+        _ = NSApplication.shared
+        let suite = "LeafTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let fonts = MonoFont.installed()
+        #expect(fonts.first == .system)
+        #expect(Set(fonts.map(\.title)).count == fonts.count)
+        #expect(fonts.count > 1)
+        for mono in fonts {
+            var theme = Theme()
+            theme.mono = mono
+            theme.save(to: defaults)
+            #expect(Theme(defaults: defaults) == theme)
+            let face = mono.font(size: 17)
+            #expect(face.isFixedPitch)
+            #expect(face.pointSize == 17)
+            if let name = mono.name { #expect(face.fontName == name) }
+            let narrow = ("iiii" as NSString).size(withAttributes: [.font: face]).width
+            let wide = ("MMMM" as NSString).size(withAttributes: [.font: face]).width
+            #expect(abs(narrow - wide) < 0.25)
+        }
+        for invalid in ["Helvetica", "Leaf-Missing-\(UUID().uuidString)"] {
+            defaults.set(invalid, forKey: "monoFont")
+            #expect(Theme(defaults: defaults).mono == .system)
+        }
+        Theme().save(to: defaults)
+        #expect(defaults.object(forKey: "monoFont") == nil)
+    }
+
+    @Test func changingMonoFontKeepsZoomSelectionAndUndo() throws {
+        let text = "let value = 1\nprint(value)"
+        let (window, editor) = try openEditor("swift", text)
+        defer { window.close() }
+        window.makeFirstResponder(editor)
+        let manager = try #require(editor.undoManager)
+        let zoom = NSMenuItem()
+        zoom.tag = 1
+        editor.scaleText(zoom)
+        manager.beginUndoGrouping()
+        editor.insertText("2", replacementRange: NSRange(location: 12, length: 1))
+        editor.breakUndoCoalescing()
+        manager.endUndoGrouping()
+        let selection = NSRange(location: 4, length: 5)
+        editor.setSelectedRange(selection)
+        var theme = Theme()
+        for mono in MonoFont.installed().dropFirst() + [.system] {
+            theme.mono = mono
+            editor.applyInk(theme)
+            #expect(editor.selectedRange() == selection)
+            #expect(editor.font?.fontName == mono.font(size: 17).fontName)
+            #expect(editor.font?.pointSize == 17)
+            #expect((editor.typingAttributes[.font] as? NSFont)?.fontName == editor.font?.fontName)
+            #expect(editor.string.hasPrefix("let value = 2"))
+        }
+        manager.undo()
+        #expect(editor.string == text)
+        #expect(editor.textLayoutManager != nil)
+    }
+
+    @Test func rulerFollowsDigitCountAfterFontChange() async throws {
+        let (window, editor) = try openEditor("swift", String(repeating: "\n", count: 9_998))
+        defer { window.close() }
+        var theme = Theme()
+        theme.mono = try #require(MonoFont.installed().first { $0.name != nil })
+        editor.applyInk(theme)
+        let zoom = NSMenuItem()
+        zoom.tag = 4
+        editor.scaleText(zoom)
+        let ruler = try #require(editor.enclosingScrollView?.verticalRulerView)
+        let width = ruler.ruleThickness
+        let offset = NSRange(location: 0, length: 0)
+        editor.insertText("\n", replacementRange: offset)
+        await Task.yield()
+        #expect(editor.lines.count == 10_000)
+        #expect(ruler.ruleThickness > width)
+        editor.insertText("", replacementRange: NSRange(location: 0, length: 1))
+        await Task.yield()
+        #expect(editor.lines.count == 9_999)
+        #expect(ruler.ruleThickness == width)
     }
 
     @Test func textAndCodeStayLegible() {
