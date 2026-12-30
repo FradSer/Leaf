@@ -15,14 +15,20 @@ fail() {
 }
 
 [[ "$(uname -s)" == Darwin ]] || fail '请在安装了 Xcode 26 或相应命令行工具的 Mac 上运行。'
+build="$PWD/build"
+[[ ! -L "$build" ]] || fail "无法写入符号链接 $build。"
+signing=()
 case "${1:-}" in
     ""|--build-only|--gallery) ;;
-    *) fail '用法：Build-and-Capture.command [--build-only | --gallery]' ;;
+    --sandbox)
+        build="$build/Sandbox"
+        signing=(--options runtime --entitlements "$PWD/Leaf.entitlements")
+        ;;
+    *) fail '用法：Build-and-Capture.command [--build-only | --sandbox | --gallery]' ;;
 esac
 os_version="$(sw_vers -productVersion)"
 (( ${os_version%%.*} >= 26 )) || fail "需要 macOS 26 或更新版本。当前系统为 $os_version。"
 
-build="$PWD/build"
 app="$build/Leaf.app"
 shots="$build/Screenshots"
 log="$build/Build-and-Capture.log"
@@ -70,6 +76,8 @@ for resource in Resources/*; do
     [[ "$resource" == Resources/Info.plist ]] || cp -RX "$resource" "$contents/Resources/"
 done
 cp -RX Examples "$contents/Resources/Examples"
+mkdir -p "$contents/SharedSupport/bin"
+install -m 755 SharedSupport/bin/leaf "$contents/SharedSupport/bin/leaf"
 if xcrun --find actool >/dev/null 2>&1; then
     xcrun actool --compile "$contents/Resources" --app-icon Leaf --platform macosx \
         --target-device mac --minimum-deployment-target 26.0 --warnings --errors \
@@ -82,7 +90,7 @@ bin="$(xcrun swift build -c release --show-bin-path)"
 cp -X "$bin/Leaf" "$contents/MacOS/Leaf"
 xcrun strip -x "$contents/MacOS/Leaf"
 stage=本地签名
-codesign --force --sign - --timestamp=none "$bundle"
+codesign --force --sign - --timestamp=none "${signing[@]}" "$bundle"
 codesign --verify --strict "$bundle"
 du -sh "$bundle"
 
@@ -101,7 +109,7 @@ if [[ -e "$error_file" ]]; then
     mv "$error_file" "$run/previous-error.txt"
 fi
 print -r -- "应用位置 $app"
-if [[ "${1:-}" == --build-only ]]; then
+if [[ "${1:-}" == --build-only || "${1:-}" == --sandbox ]]; then
     print -r -- '3/3 构建完成。已跳过启动与截图。'
     exit 0
 fi

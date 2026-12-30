@@ -1,4 +1,7 @@
 {
+  "features" : [
+    "refractivity"
+  ],
   "fill" : {
     "automatic-gradient" : "extended-srgb:0.01569,0.62353,0.45490,1.00000"
   },
@@ -6,10 +9,68 @@
     {
       "layers" : [
         {
-          "image-name" : "Quill.svg",
-          "name" : "Quill"
+          "fill-specializations" : [
+            {
+              "appearance" : "dark",
+              "value" : {
+                "solid" : "extended-srgb:0.70400,1.00000,0.89600,1.00000"
+              }
+            }
+          ],
+          "image-name" : "Nib.svg",
+          "name" : "Nib"
         }
       ],
+      "name" : "Quill",
+      "refractivity" : {
+        "depth" : 0.25,
+        "enabled" : true,
+        "strength" : 0.35
+      },
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.3
+      }
+    },
+    {
+      "layers" : [
+        {
+          "image-name" : "Crown.svg",
+          "name" : "Crown"
+        }
+      ],
+      "name" : "Fold",
+      "refractivity" : {
+        "depth" : 0.1,
+        "enabled" : true,
+        "strength" : 0.42
+      },
+      "shadow" : {
+        "kind" : "neutral",
+        "opacity" : 0.5
+      },
+      "translucency" : {
+        "enabled" : true,
+        "value" : 0.3
+      }
+    },
+    {
+      "layers" : [
+        {
+          "image-name" : "Blade.svg",
+          "name" : "Blade"
+        }
+      ],
+      "name" : "Jade",
+      "refractivity" : {
+        "depth" : 0,
+        "enabled" : true,
+        "strength" : 0.5
+      },
       "shadow" : {
         "kind" : "neutral",
         "opacity" : 0.35
@@ -21,6 +82,8 @@
     }
   ],
   "supported-platforms" : {
-    "squares" : ["macOS"]
+    "squares" : [
+      "macOS"
+    ]
   }
 }

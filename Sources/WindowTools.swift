@@ -1,5 +1,13 @@
 import AppKit
 
+private final class DocumentSplitView: NSSplitView {
+    // Both panes extend under the title bar. Keep the divider below it.
+    override func drawDivider(in rect: NSRect) {
+        let visible = rect.intersection(safeAreaRect)
+        if !visible.isEmpty { super.drawDivider(in: visible) }
+    }
+}
+
 // AppKit handles the glass behind toolbar controls, their grouping, and the
 // scroll edge. The lower language / position control has one glass surface.
 @MainActor
@@ -33,7 +41,9 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = true
         toolbar.autosavesConfiguration = !DemoSession.enabled && Benchmark.input == nil
-        window.toolbarStyle = .unified
+        // Keep AppKit's file proxy and document menu in the title row.
+        window.toolbarStyle = .expanded
+        toolbar.centeredItemIdentifiers = [modesID]
         window.toolbar = toolbar
         toolbar.isVisible = true
         format.addItems(withTitles: Mode.all.map { $0.name })
@@ -120,7 +130,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
             if editor.lines.available { editor.textLayoutManager?.textViewportLayoutController.layoutViewport() }
             else { editor.scroll(.zero) }
         }
-        let split = NSSplitView(frame: root.bounds)
+        let split = DocumentSplitView(frame: root.bounds)
         split.isVertical = true
         split.dividerStyle = .thin
         window.contentView = split
@@ -278,7 +288,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         editor?.window?.makeFirstResponder(editor)
     }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.flexibleSpace, outlineID, findID, modesID, diagramID]
+        [outlineID, .flexibleSpace, modesID, .flexibleSpace, diagramID, findID]
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
         toolbarDefaultItemIdentifiers(toolbar)

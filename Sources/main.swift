@@ -76,6 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if settings == nil { settings = SettingsController() }
         settings?.showWindow(sender)
     }
+    @objc func showTerminalHelp(_ sender: Any?) {
+        NSWorkspace.shared.open(URL(string: "https://leaf.frad.me/#terminal")!)
+    }
     @objc private func fontsChanged(_ note: Notification) {
         // A temporarily deactivated font should come back when re-enabled.
         let theme = Theme(defaults: .standard)

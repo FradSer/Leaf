@@ -4,7 +4,7 @@ import QuartzCore
 /// Invoked by Tools/benchmark.py on a temporary fixture. Never saves the document.
 @MainActor
 enum Benchmark {
-    static let input: URL? = {
+    nonisolated static let input: URL? = {
         let args = CommandLine.arguments
         guard args.count == 3, ["--leaf-benchmark", "--leaf-benchmark-preview"].contains(args[1]) else { return nil }
         let file = URL(fileURLWithPath: args[2]).standardizedFileURL

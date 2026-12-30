@@ -1,0 +1,146 @@
+import AppKit
+import Testing
+@testable import Leaf
+
+@MainActor
+private func makeDocument(_ url: URL, contents: Data) throws -> LeafDocument {
+    _ = NSApplication.shared
+    try contents.write(to: url)
+    let doc = LeafDocument()
+    doc.fileType = "public.plain-text"
+    try doc.read(from: url, ofType: "public.plain-text")
+    doc.fileURL = url
+    doc.makeWindowControllers()
+    return doc
+}
+
+@MainActor
+private func withFolder(_ body: (URL) async throws -> Void) async throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    try await body(directory)
+}
+
+@Test @MainActor func documentTitleAndModeFollowRename() async throws {
+    try await withFolder { directory in
+        let original = directory.appendingPathComponent("Leaf 🌿.md")
+        let doc = try makeDocument(original, contents: Data("# Test\r\n".utf8))
+        defer { doc.close() }
+        let view = try #require(doc.editor)
+        let controller = try #require(doc.windowControllers.first)
+        let window = try #require(controller.window)
+        #expect(LeafDocument.autosavesInPlace)
+        #expect(LeafDocument.preservesVersions)
+        #expect(view.mode.suffix == "md")
+        #expect(window.titleVisibility == .visible)
+        #expect(window.toolbarStyle == .expanded)
+        #expect(window.standardWindowButton(.documentIconButton)?.isHidden == false)
+        #expect(window.standardWindowButton(.documentVersionsButton) != nil)
+        view.setSelectedRange(NSRange(location: 2, length: 4))
+        let target = directory.appendingPathComponent("A draft.swift")
+        try FileManager.default.moveItem(at: original, to: target)
+        doc.fileURL = target
+        controller.synchronizeWindowTitleWithDocumentName()
+        await Task.yield()
+        #expect(view.mode.suffix == "swift")
+        #expect(view.selectedRange() == NSRange(location: 2, length: 4))
+        #expect(window.representedURL?.lastPathComponent == target.lastPathComponent)
+        #expect(window.title.contains("A draft"))
+        #expect(!doc.isDocumentEdited)
+    }
+}
+
+@Test @MainActor func documentRejectsUnreadableText() async throws {
+    try await withFolder { directory in
+        let file = directory.appendingPathComponent("sample.txt")
+        let doc = try makeDocument(file, contents: Data("A\r\n".utf8))
+        defer { doc.close() }
+        let view = try #require(doc.editor)
+        view.insertText("a\u{0}b", replacementRange: NSRange(location: 0, length: 1))
+        #expect(view.string == "A\r\n")
+        #expect(!doc.isDocumentEdited)
+        view.insertText("🌱", replacementRange: NSRange(location: 0, length: 1))
+        #expect(view.string == "🌱\r\n")
+        #expect(try Source(doc.data(ofType: "public.plain-text")).text == view.string)
+    }
+}
+
+@Test @MainActor func documentSavesAndRevertsWithoutLosingBytes() async throws {
+    try await withFolder { directory in
+        let url = directory.appendingPathComponent("sample.jsonl")
+        let original = Data("\u{feff}🌿\r\nSecond\nThird\r".utf8)
+        let doc = try makeDocument(url, contents: original)
+        defer { doc.close() }
+        let editor = try #require(doc.editor)
+        #expect(editor.mode.suffix == "json")
+        #expect(try doc.data(ofType: "public.plain-text") == original)
+        let copy = directory.appendingPathComponent("copy.jsonl")
+        editor.insertText("New", replacementRange: NSRange(location: 0, length: 0))
+        try await doc.save(to: copy, ofType: "public.plain-text", for: .saveToOperation)
+        #expect(try Data(contentsOf: copy) == Data("\u{feff}New🌿\r\nSecond\nThird\r".utf8))
+        #expect(try Data(contentsOf: url) == original)
+        #expect(doc.fileURL == url)
+        try doc.revert(toContentsOf: url, ofType: "public.plain-text")
+        #expect(try doc.data(ofType: "public.plain-text") == original)
+        #expect(!doc.isDocumentEdited)
+    }
+}
+
+@Test @MainActor func documentAutosaveKeepsOriginalName() async throws {
+    try await withFolder { directory in
+        for filename in ["x.json", "test.min.swift", "Note.MD", "area.topojson", "story.jsonl", ".env", "README"] {
+            let url = directory.appendingPathComponent(filename)
+            let doc = try makeDocument(url, contents: Data("Text\n".utf8))
+            defer { doc.close() }
+            let editor = try #require(doc.editor)
+            doc.fileModificationDate = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            editor.insertText("💡", replacementRange: NSRange(location: 0, length: 0))
+            editor.breakUndoCoalescing()
+            try await doc.save(to: url, ofType: "public.plain-text", for: .autosaveInPlaceOperation)
+            #expect(doc.fileURL?.lastPathComponent == filename)
+            #expect(try Data(contentsOf: url) == Data("💡Text\n".utf8))
+        }
+    }
+}
+
+@Test @MainActor func documentRecoversFromFailedSaveAndKeepsNewEdits() async throws {
+    try await withFolder { directory in
+        let url = directory.appendingPathComponent("Tide.swift")
+        let original = Data("\u{feff}a\r\n".utf8)
+        let doc = try makeDocument(url, contents: original)
+        defer { doc.close() }
+        let editor = try #require(doc.editor)
+        @MainActor func insert(_ value: String) {
+            editor.insertText(value, replacementRange: NSRange(location: 0, length: 0))
+            editor.breakUndoCoalescing()
+        }
+        let type = "public.plain-text"
+        let missing = directory.appendingPathComponent("absent/Tide.swift")
+        insert("b")
+        do {
+            try await doc.save(to: missing, ofType: type, for: .saveAsOperation)
+            Issue.record("Unexpectedly saved to an absent directory")
+        } catch {
+            #expect(doc.fileURL == url)
+            #expect(try Data(contentsOf: url) == original)
+        }
+        insert("⚓️")
+        let copy = directory.appendingPathComponent("copy.swift")
+        try await withCheckedThrowingContinuation { (saved: CheckedContinuation<Void, Error>) in
+            doc.save(to: copy, ofType: type, for: .saveToOperation) { error in
+                if let error { saved.resume(throwing: error) } else { saved.resume() }
+            }
+            // AppKit may start serializing either side of this edit.
+            insert("c")
+        }
+        let snapshot = try Data(contentsOf: copy)
+        let latest = Data("\u{feff}c⚓️ba\r\n".utf8)
+        #expect(snapshot == latest || snapshot == Data("\u{feff}⚓️ba\r\n".utf8))
+        #expect(try doc.data(ofType: type) == latest)
+        try await doc.save(to: url, ofType: type, for: .saveOperation)
+        #expect(try Data(contentsOf: url) == latest)
+        #expect(doc.fileURL == url)
+        #expect(!doc.isDocumentEdited)
+    }
+}

@@ -1,0 +1,37 @@
+#!/bin/zsh -f
+setopt ERR_EXIT NO_UNSET
+
+fail() {
+    print -ru2 -- "leaf · $1"
+    exit 1
+}
+
+app=${0:P:h:h:h:h}
+plist="$app/Contents/Info.plist"
+[[ $app == *.app && -f $plist ]] || fail "Link to Contents/SharedSupport/bin/leaf inside Leaf.app."
+
+typeset -a flags files
+integer parseOptions=1
+for file in "$@"; do
+    if (( parseOptions )); then
+        case $file in
+            --) parseOptions=0; continue ;;
+            -g|--background) flags=(-g); continue ;;
+            -h|--help)
+                print -r -- 'leaf [-g | --background] [--] [file ...]
+Open Leaf or existing files. Use -g to keep the current app in front.
+Use -- before filenames beginning with a dash.
+  -h, --help       Show this help
+  -v, --version    Show the Leaf version'
+                exit 0 ;;
+            -v|--version)
+                version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -expect string "$plist")
+                print -r -- "Leaf $version"
+                exit 0 ;;
+            -*) fail "Unknown option $file. Use -- before filenames beginning with a dash." ;;
+        esac
+    fi
+    [[ -f $file ]] || fail "Expected an existing regular file — $file"
+    files+=("${file:P}")
+done
+exec /usr/bin/open "${flags[@]}" -a "$app" "${files[@]}"

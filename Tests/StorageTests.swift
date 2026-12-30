@@ -243,6 +243,7 @@ private func checkElements(_ storage: LeafStorage, _ expected: String) throws {
     let text = String(repeating: "a", count: width - 1) + marker + String(repeating: "b", count: width * 2)
     for buffer in [reference, storage] { buffer.mutableString.setString(text) }
     let snapshot = storage.string
+    let write = storage.snapshot(bom: true)
     let font = NSFont.monospacedSystemFont(ofSize: 16, weight: .medium)
     let span = NSRange(location: width - 3, length: marker.utf16.count + 6)
     let operations = [
@@ -263,6 +264,7 @@ private func checkElements(_ storage: LeafStorage, _ expected: String) throws {
         }
     }
     #expect(snapshot.utf8.elementsEqual(text.utf8))
+    #expect(write() == Data(("\u{feff}" + text).utf8))
     storage.mutableString.setString("")
     #expect(storage.length == 0 && storage.data(bom: false).isEmpty)
     storage.mutableString.setString("重开")

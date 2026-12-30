@@ -1,10 +1,10 @@
-# Leaf 0.2.0
+# Leaf 0.2.1
 
 适用于 macOS 26 及以上版本的原生文本编辑器。编辑区使用 Swift、AppKit 与 TextKit 2，工具栏和右下角的文件控件使用系统 Liquid Glass。
 
 [官网与性能实测](https://leaf.frad.me/) · [下载与版本说明](https://github.com/FradSer/Leaf/releases) · [反馈问题](https://github.com/FradSer/Leaf/issues)
 
-Leaf is a native UTF-8 text editor for macOS 26 and later. It includes Markdown reading, a live split preview, four diagram formats and 14 color themes. The interface is in Simplified Chinese. The app identifier is `leaf.frad.me`.
+Leaf is a native UTF-8 text editor for macOS 26 and later. It includes Markdown reading, a live split preview, four diagram formats and 14 color themes. The interface is in Simplified Chinese. The app identifier is `leaf.frad.me`. [Open files from Terminal](https://leaf.frad.me/en/#terminal).
 
 ![Leaf editing Markdown on macOS](Tools/Fixtures/Leaf-Light.png)
 
@@ -19,6 +19,30 @@ cd Leaf
 open build/Leaf.app
 ```
 
+## 在终端中使用 leaf
+
+Leaf 采用 [CotEditor 的 cot](https://coteditor.com/cot) 的分发方式。命令随应用提供，由用户选择是否建立符号链接。应用不改动 shell 配置，也不会自行安装外部工具。
+
+先把 Leaf.app 移到固定位置。下面以「应用程序」文件夹为例，若安装在用户目录，把 `/Applications` 换成 `"$HOME/Applications"`。如果已有同名命令，请先用 `command -v leaf` 检查它指向的位置。
+
+```sh
+mkdir -p "$HOME/.local/bin"
+ln -s /Applications/Leaf.app/Contents/SharedSupport/bin/leaf "$HOME/.local/bin/leaf"
+export PATH="$HOME/.local/bin:$PATH"
+leaf --version
+leaf README.md "Example File.swift"
+leaf -g session.json
+leaf -- -draft.txt
+```
+
+若新终端找不到 `leaf`，可把上面的 `export` 一行加入 `~/.zshrc`。应用留在原位置更新时，链接继续有效。仅当链接指向 Leaf 时才用 `unlink "$HOME/.local/bin/leaf"` 移除。
+
+`leaf` 启动或切回应用。传入一个或多个已有本地文件，支持绝对路径和相对路径。`-g` 保持终端在前台，`--` 后的文件名可以以短横线开头。命令先检查整批路径，再交给系统打开，不创建缺失文件，不读取标准输入。用 `leaf --help` 查看选项。
+
+## 沙盒构建
+
+运行 `./Build-and-Capture.command --sandbox` 生成 `build/Sandbox/Leaf.app`，使用本地签名、强化运行时和 [App Sandbox](https://developer.apple.com/documentation/security/accessing-files-from-the-macos-app-sandbox)，仅申请用户所选文件的读写权限。可用 `build/Sandbox/Leaf.app/Contents/SharedSupport/bin/leaf README.md` 验证。相邻图片可能因未获访问权限而只显示替代文字。该构建用于本地验证，未提交 Mac App Store。
+
 ## 运行截图示例
 
 1. 完整解压工程。在已登录的图形桌面使用 Xcode 26 或更新版本，需 Swift 6.2 及以上版本。首次构建需要联网获取 `Package.resolved` 锁定的 [MermaidKit 2.13.0](https://github.com/2389-research/MermaidKit/tree/v2.13.0)。安装完整 Xcode 后可编译应用图标。
@@ -32,6 +56,7 @@ open build/Leaf.app
 
 ## 编辑
 
+- 点按标题旁的箭头，可在系统文稿菜单中改名、加标签、更改位置或锁定文件。新文稿首次按 `⌘S` 选择存储位置，已保存的文稿由系统原位自动保存。用 `⇧⌘S` 复制副本，`⌥⇧⌘S` 另存为。支持系统版本记录的磁盘可从「文件」菜单浏览以前的版本。
 - 写作使用居中栏与系统字体。Markdown 标题在显示时分级，标记保留在原文。代码使用等宽字体，按回车延续行首缩进，点按行号选中整行。右下角切换文件模式或跳转行，列号按 UTF-16 计数，悬停可查看编码和换行风格。
 - 工具栏提供大纲、查找和视图切换。大纲按需读取前 6,000 行，最多显示 120 项。单个文稿的行号、自动换行、专注模式在“显示”菜单中调整。
 - `⌘T` 在当前窗口新建标签页，`⌘N` 新建文稿。打开最近使用的文稿会读取系统文稿历史。示例副本和性能测试文件不加入历史。
@@ -90,6 +115,7 @@ Mermaid 支持常见流程图、时序图、类图、状态图、实体关系图
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
 xcrun swift test --only-use-versions-from-resolved-file
+./Tools/Test-CLI.sh
 build/Leaf.app/Contents/MacOS/Leaf --check
 /usr/bin/python3 Tools/benchmark.py --runs 10 --large
 /usr/bin/python3 Tools/benchmark.py --runs 3 --preview --out build/Preview

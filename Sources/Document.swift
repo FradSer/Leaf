@@ -136,7 +136,18 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
     private let inbox = Mutex<Source?>(nil)
     private(set) var editor: LeafEditor?
     private var bom = false
-    override class var autosavesInPlace: Bool { false }
+    private var duplicateName: String?
+    // AppKit owns the document title menu, locking, autosave and version history.
+    // Benchmarks undo temporary insertions and must never write their input.
+    override class var autosavesInPlace: Bool { Benchmark.input == nil }
+    // Keep the first filename and extension under the user's control.
+    override class var autosavesDrafts: Bool { false }
+    // All languages use one UTF-8 reader. AppKit must not give a JSON file
+    // the preferred extension of public.plain-text during an in-place write.
+    nonisolated override func fileNameExtension(forType typeName: String, saveOperation: SaveOperationType) -> String? {
+        if let fileURL { return fileURL.pathExtension.isEmpty ? nil : fileURL.pathExtension }
+        return super.fileNameExtension(forType: typeName, saveOperation: saveOperation)
+    }
     // Keep NSDocument construction on the main actor. AppKit can otherwise
     // call the Swift initializer on a background operation queue.
     override var shouldRunSavePanelWithAccessoryView: Bool { false }
@@ -148,30 +159,90 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
         let source = try Source(data)
         inbox.withLock { $0 = source }
     }
-    override func data(ofType typeName: String) throws -> Data {
-        guard let editor else { throw CocoaError(.fileWriteUnknown) }
-        if let storage = editor.textStorage as? PagedStorage { return storage.data(bom: bom) }
-        return Source.encode(editor.string, bom: bom)
+    private typealias Snapshot = @Sendable () -> Data
+    private let outbox = Mutex<Snapshot?>(nil)
+    override func canAsynchronouslyWrite(to url: URL, ofType typeName: String, for saveOperation: SaveOperationType) -> Bool {
+        // AppKit makes this decision on the main actor before blocking UI for
+        // its serialized write. The writer must never wait for the main actor.
+        guard let capture = snapshot() else { return false }
+        outbox.withLock { $0 = capture }
+        return true
+    }
+    private func snapshot() -> Snapshot? {
+        guard let editor else { return nil }
+        if let storage = editor.textStorage as? PagedStorage { return storage.snapshot(bom: bom) }
+        return { [text = editor.string, bom] in Source.encode(text, bom: bom) }
+    }
+    nonisolated override func writeSafely(to url: URL, ofType typeName: String, for operation: SaveOperationType) throws {
+        // AppKit can reject a destination before asking for the document data.
+        defer { outbox.withLock { $0 = nil } }
+        try super.writeSafely(to: url, ofType: typeName, for: operation)
+    }
+    nonisolated override func data(ofType typeName: String) throws -> Data {
+        let encode: Snapshot?
+        if Thread.isMainThread {
+            encode = MainActor.assumeIsolated { snapshot() }
+        } else {
+            encode = outbox.withLock { $0 }
+            unblockUserInteraction()
+        }
+        guard let encode else { throw CocoaError(.fileWriteUnknown) }
+        return encode()
+    }
+    override func duplicate() throws -> NSDocument {
+        // AppKit removes the extension from the localized copy name. A mode
+        // can have many extensions (.jsonl, .jsonc), or none at all (.env).
+        let copy = try super.duplicate()
+        if let copy = copy as? LeafDocument, let mode = editor?.mode {
+            let suffix = fileURL?.pathExtension ?? duplicateName.map { ($0 as NSString).pathExtension } ?? mode.suffix
+            if let name = copy.displayName {
+                copy.duplicateName = suffix.isEmpty || name.hasSuffix("." + suffix) ? name : name + "." + suffix
+                copy.displayName = copy.duplicateName
+            }
+            if let index = Mode.all.firstIndex(where: { $0.suffix == mode.suffix }),
+               copy.editor?.mode.suffix != mode.suffix { copy.editor?.selectMode(index) }
+        }
+        return copy
     }
     override func prepareSavePanel(_ panel: NSSavePanel) -> Bool {
         guard super.prepareSavePanel(panel) else { return false }
         panel.allowedContentTypes = []
         panel.allowsOtherFileTypes = true
         panel.isExtensionHidden = false
-        panel.nameFieldStringValue = fileURL?.lastPathComponent ?? ("未命名." + (editor?.mode.suffix ?? "txt"))
+        if let fileURL {
+            panel.nameFieldStringValue = fileURL.lastPathComponent
+        } else if let name = displayName {
+            panel.nameFieldStringValue = name != duplicateName && (name as NSString).pathExtension.isEmpty
+                ? name + "." + (editor?.mode.suffix ?? "txt") : name
+        }
         return true
     }
     override var fileURL: URL? {
         didSet {
-            guard fileURL?.lastPathComponent != oldValue?.lastPathComponent else { return }
+            guard fileURL != oldValue else { return }
             Task { @MainActor [weak self] in
                 guard let editor = self?.editor, let url = self?.fileURL else { return }
-                let index = Mode.detect(url)
-                if editor.mode.suffix != Mode.all[index].suffix { editor.selectMode(index) }
+                if oldValue?.lastPathComponent != url.lastPathComponent,
+                   oldValue != nil || self?.duplicateName != url.lastPathComponent {
+                    let index = Mode.detect(url)
+                    if editor.mode.suffix != Mode.all[index].suffix { editor.selectMode(index) }
+                }
+                if oldValue?.deletingLastPathComponent() != url.deletingLastPathComponent() {
+                    editor.markdownPreview?.refresh()
+                }
             }
         }
     }
     func undoManager(for view: NSTextView) -> UndoManager? { self.undoManager }
+    func textView(_ textView: NSTextView, shouldChangeTextInRanges ranges: [NSValue],
+                  replacementStrings strings: [String]?) -> Bool {
+        // Never autosave text that Source would reject as binary on the next open.
+        if strings?.contains(where: { $0.utf8.contains(0) }) == true {
+            NSSound.beep()
+            return false
+        }
+        return true
+    }
     override func revert(toContentsOf url: URL, ofType typeName: String) throws {
         try super.revert(toContentsOf: url, ofType: typeName)
         loadText()
@@ -201,8 +272,7 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
         let standalone = preview != nil || Benchmark.input != nil
         window.tabbingMode = standalone ? .disallowed : .automatic
         window.tabbingIdentifier = "Leaf.Documents"
-        window.titlebarAppearsTransparent = true
-        window.titlebarSeparatorStyle = .none
+        window.titlebarSeparatorStyle = .line
         window.isRestorable = !standalone
         if let preview { window.appearance = Ink.all[preview].appearance }
         let root = NSView(frame: rect)
@@ -228,7 +298,8 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
         let view = LeafEditor(usingTextLayoutManager: true)
         editor = view
         view.delegate = self
-        view.install(in: window, root: root, scroll: scroll, modeID: Mode.detect(fileURL), preview: preview)
+        let location = fileURL ?? displayName.map { URL(fileURLWithPath: $0) }
+        view.install(in: window, root: root, scroll: scroll, modeID: Mode.detect(location), preview: preview)
         loadText()
         window.center()
         window.initialFirstResponder = view

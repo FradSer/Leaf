@@ -254,11 +254,22 @@ final class PagedStorage: NSTextStorage {
     }
 
     func data(bom: Bool) -> Data {
+        snapshot(bom: bom)()
+    }
+
+    // Capture only immutable strings. Subsequent edits replace pages and may
+    // proceed while a background file writer encodes the previous contents.
+    func snapshot(bom: Bool) -> @Sendable () -> Data {
+        let parts = pages.map { $0.value.string }
+        let count = length
+        return { Self.encode(parts, length: count, bom: bom) }
+    }
+
+    private static func encode(_ parts: [String], length: Int, bom: Bool) -> Data {
         var data = Data()
         data.reserveCapacity(length + 3)
         if bom { data.append(contentsOf: [0xEF, 0xBB, 0xBF]) }
-        for page in pages {
-            let content = page.value.string
+        for content in parts {
             // A Cocoa page may expose only UTF-16. Iterating its UTF-8
             // view twice (count, then copy) would repeat the conversion.
             if content.utf8.withContiguousStorageIfAvailable({ data.append(contentsOf: $0) }) == nil {

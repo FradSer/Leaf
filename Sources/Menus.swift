@@ -47,8 +47,11 @@ func installMenus(_ documents: Documents) {
     file.addItem(.separator())
     add(file, "关闭", "performClose:", "w")
     add(file, "保存", "saveDocument:", "s")
-    add(file, "另存为…", "saveDocumentAs:", "s", shift)
-    add(file, "复原到已保存版本…", "revertDocumentToSaved:")
+    add(file, "复制为副本", "duplicateDocument:", "s", shift)
+    add(file, "另存为…", "saveDocumentAs:", "s", [.command, .shift, .option]).isAlternate = true
+    add(file, "重新命名…", "renameDocument:")
+    add(file, "移到…", "moveDocument:")
+    add(file, "复原到", "revertDocumentToSaved:")
 
     let edit = group("编辑")
     add(edit, "撤销", "undo:", "z")
@@ -95,5 +98,8 @@ func installMenus(_ documents: Documents) {
     add(windows, "合并所有窗口", "mergeAllWindows:")
     add(windows, "全部置于顶层", "arrangeInFront:")
     NSApp.windowsMenu = windows
+    let help = group("帮助")
+    add(help, "在终端中使用 leaf", "showTerminalHelp:").target = NSApp.delegate
+    NSApp.helpMenu = help
     NSApp.mainMenu = bar
 }
