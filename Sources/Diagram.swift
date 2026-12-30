@@ -13,26 +13,71 @@ enum DiagramKind: String, Sendable, CaseIterable {
     }
 }
 
+// The same fence can begin a diagram, a Markdown example or literal text
+// in the outline. A list item adds its marker width to continuation lines.
+struct MarkdownFence: Sendable {
+    let marker: UInt16
+    let width: Int
+    let quotes: Int
+    let info: String
+    private let listIndent: Int
+    fileprivate let indent: Int
+
+    fileprivate static let pattern = try! NSRegularExpression(
+        pattern: #"(?m)^((?: {0,3}>[ \t]?)*+)((?: {0,3}(?:[-+*]|[0-9]{1,9}[.)])[ \t]{1,4}+(?![ \t]))*+)([ \t]*+)(\x60{3,}+|~{3,}+)([^\r\n]*)"#)
+
+    static func parse(_ line: String, in opening: MarkdownFence? = nil) -> Self? {
+        // Most source lines cannot start a list, quote or fence.
+        switch line.utf8.first ?? 0 {
+        case 9, 32, 42, 43, 45, 48...57, 62, 96, 126: break
+        default: return nil
+        }
+        guard line.utf8.contains(96) || line.utf8.contains(126) else { return nil }
+        let text = line as NSString
+        guard let hit = pattern.firstMatch(in: line, options: .anchored, range: NSRange(location: 0, length: text.length)) else { return nil }
+        return Self(hit, in: text, opening: opening)
+    }
+
+    fileprivate init?(_ hit: NSTextCheckingResult, in text: NSString, opening: Self?) {
+        let marks = hit.range(at: 4)
+        marker = text.character(at: marks.location)
+        width = marks.length
+        quotes = text.substring(with: hit.range(at: 1)).utf8.count { $0 == 62 }
+        func columns(_ group: Int) -> Int {
+            text.substring(with: hit.range(at: group)).utf8.reduce(0) { $1 == 9 ? ($0 / 4 + 1) * 4 : $0 + 1 }
+        }
+        listIndent = columns(2)
+        let spaces = columns(3)
+        guard spaces <= 3 + (opening?.listIndent ?? 0) else { return nil }
+        indent = listIndent + spaces
+        info = text.substring(with: hit.range(at: 5)).trimmingCharacters(in: .whitespaces)
+        if marker == 96 && info.utf8.contains(96) { return nil }
+    }
+
+    func closes(_ opening: Self) -> Bool {
+        marker == opening.marker && width >= opening.width && quotes == opening.quotes &&
+            listIndent == 0 && indent >= opening.listIndent && indent <= opening.listIndent + 3 && info.isEmpty
+    }
+}
+
 struct DiagramBlock: Sendable, Equatable {
     let kind: DiagramKind
     let offset: Int
     let body: NSRange
     let quotes: Int
+    let indent: Int
 
     // Track *all* fences, so a Markdown example inside a longer code fence
     // never becomes a live diagram. TextKit and Foundation both use UTF-16.
-    private static let fence = try! NSRegularExpression(
-        pattern: #"(?m)^((?: {0,3}>[ \t]?)*+) {0,3}(\x60{3,}+|~{3,}+)([^\r\n]*)"#)
-
     static func find(in text: String, mode: Mode) -> [DiagramBlock] {
         guard !Task.isCancelled else { return [] }
         let source = text as NSString
         let all = NSRange(location: 0, length: source.length)
         if let kind = mode.diagram {
-            return [DiagramBlock(kind: kind, offset: 0, body: all, quotes: 0)]
+            return [DiagramBlock(kind: kind, offset: 0, body: all, quotes: 0, indent: 0)]
         }
         guard mode.style == "md" else { return [] }
-        var open: (char: UInt16, width: Int, quotes: Int, kind: DiagramKind?, start: Int, body: Int)?
+        var open: (fence: MarkdownFence, kind: DiagramKind?, start: Int, body: Int)?
         var result: [DiagramBlock] = []
         // Search fixed windows with a two-unit overlap for split triple markers.
         // Only candidates need complete CR/LF lines for the fence expression.
@@ -59,26 +104,21 @@ struct DiagramBlock: Sendable, Equatable {
                                                 range: NSRange(location: end, length: all.length - end))
             base = next.location == NSNotFound ? all.length : NSMaxRange(next)
             let range = NSRange(location: start, length: base - start)
-            fence.enumerateMatches(in: text, range: range) { match, _, stop in
+            MarkdownFence.pattern.enumerateMatches(in: text, range: range) { match, _, stop in
                 if Task.isCancelled { stop.pointee = true; return }
-                guard let match else { return }
-                let marks = match.range(at: 2)
-                let char = source.character(at: marks.location)
-                let quotes = source.substring(with: match.range(at: 1)).utf8.filter { $0 == 62 }.count
-                let tail = source.substring(with: match.range(at: 3)).trimmingCharacters(in: .whitespaces)
+                guard let match, let fence = MarkdownFence(match, in: source, opening: open?.fence) else { return }
                 if let start = open {
-                    guard char == start.char, marks.length >= start.width, start.quotes == quotes,
-                          tail.isEmpty else { return }
+                    guard fence.closes(start.fence) else { return }
                     if let kind = start.kind {
                         let body = NSRange(location: start.body, length: match.range.location - start.body)
-                        result.append(DiagramBlock(kind: kind, offset: start.start, body: body, quotes: quotes))
+                        result.append(DiagramBlock(kind: kind, offset: start.start, body: body,
+                                                   quotes: start.fence.quotes, indent: start.fence.indent))
                     }
                     open = nil
                 } else {
-                    if char == 96 && tail.utf8.contains(96) { return }
-                    let label = tail.prefix { !$0.isWhitespace }.lowercased()
+                    let label = fence.info.prefix { !$0.isWhitespace }.lowercased()
                     let body = NSMaxRange(source.lineRange(for: match.range))
-                    open = (char, marks.length, quotes, DiagramKind(rawValue: label), match.range.location, body)
+                    open = (fence, DiagramKind(rawValue: label), match.range.location, body)
                 }
             }
         }
@@ -87,8 +127,8 @@ struct DiagramBlock: Sendable, Equatable {
 
     func source(in text: String) -> String {
         let raw = (text as NSString).substring(with: body)
-        guard quotes > 0 else { return raw }
-        return raw.replacingOccurrences(of: #"(?m)^(?: {0,3}>[ \t]?){\#(quotes)}"#,
+        guard quotes > 0 || indent > 0 else { return raw }
+        return raw.replacingOccurrences(of: #"(?m)^(?: {0,3}>[ \t]?){\#(quotes)}[ \t]{0,\#(indent)}"#,
                                         with: "", options: .regularExpression)
     }
 }
