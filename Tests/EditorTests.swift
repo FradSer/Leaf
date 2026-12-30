@@ -1,0 +1,388 @@
+import AppKit
+import PDFKit
+import Testing
+@testable import Leaf
+
+@MainActor func openEditor(_ suffix: String, _ text: String) throws -> (NSWindow, LeafEditor) {
+    _ = NSApplication.shared
+    let url = URL(fileURLWithPath: "/tmp/Leaf-test.\(suffix)")
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 600),
+                          styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false
+    let root = try #require(window.contentView)
+    let scroll = SourceScroll(frame: root.bounds)
+    scroll.autoresizingMask = [.width, .height]
+    root.addSubview(scroll)
+    let editor = LeafEditor(usingTextLayoutManager: true)
+    editor.install(in: window, root: root, scroll: scroll, modeID: Mode.detect(url), preview: 0)
+    editor.replaceContents(with: try Source(Data(text.utf8)))
+    return (window, editor)
+}
+
+@MainActor private func foreground(_ layout: NSTextLayoutManager, at offset: Int) -> NSColor? {
+    guard let content = layout.textContentManager else { return nil }
+    var color: NSColor?
+    layout.enumerateRenderingAttributes(from: content.documentRange.location, reverse: false) { _, attributes, r in
+        let lo = content.offset(from: content.documentRange.location, to: r.location)
+        let hi = content.offset(from: content.documentRange.location, to: r.endLocation)
+        if lo <= offset, offset < hi {
+            color = attributes[.foregroundColor] as? NSColor
+            return false
+        }
+        return true
+    }
+    return color
+}
+
+@Test @MainActor func palettesOnlyChangeRendering() throws {
+    for mode in ["txt", "swift", "md", "json"] {
+        let (window, editor) = try openEditor(mode, "sample\nmore text")
+        defer { window.close() }
+        let layout = try #require(editor.textLayoutManager)
+        let storage = try #require(editor.textStorage)
+        let snapshot = NSAttributedString(attributedString: storage)
+        editor.setSelectedRange(NSRange(location: 1, length: 3))
+        for i in [Ink.dusk, 9, 7, Ink.dawn] {
+            editor.setPreviewTheme(i)
+            layout.textViewportLayoutController.layoutViewport()
+            #expect(foreground(layout, at: 7) == Ink.all[i].colors[1])
+            #expect(storage.isEqual(to: snapshot))
+            #expect(editor.selectedRange() == NSRange(location: 1, length: 3))
+        }
+        editor.insertText("文", replacementRange: editor.selectedRange())
+        layout.textViewportLayoutController.layoutViewport()
+        #expect(foreground(layout, at: 1) == Ink.all[Ink.dawn].colors[1])
+        #expect(editor.string == "s文le\nmore text")
+    }
+}
+
+@Test @MainActor func previewRepaintsExistingText() async throws {
+    let text = "# 路线\n\n~~~mermaid\nflowchart TD\n  A --> B\n~~~\n"
+        + String(repeating: "海岸线\n", count: 55) + "~~~mermaid\nsequenceDiagram\nA->>B: Hi\n~~~\n"
+    let (window, editor) = try openEditor("md", text)
+    defer { window.close() }
+    let root = try #require(window.contentView)
+    let layout = try #require(editor.textLayoutManager)
+    let first = (text as NSString).range(of: "flowchart")
+    let second = (text as NSString).range(of: "sequenceDiagram")
+
+    func checkColor(_ keyword: NSRange, palette: Int) async throws {
+        for _ in 0..<200 {
+            if foreground(layout, at: keyword.location) == Ink.all[palette].colors[4] { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        Issue.record("No matching keyword color at UTF-16 offset \(keyword.location), palette \(palette)")
+    }
+
+    layout.textViewportLayoutController.layoutViewport()
+    editor.toggleDiagrams(nil)
+    let split = try #require(window.contentView as? NSSplitView)
+    split.layoutSubtreeIfNeeded()
+    layout.textViewportLayoutController.layoutViewport()
+    for i in Array(Ink.all.indices) + [3] {
+        if i != 0 { editor.setPreviewTheme(i) }
+        try await checkColor(first, palette: i)
+    }
+    for location in [second, first] {
+        editor.moveToOffset(location.location)
+        layout.textViewportLayoutController.layoutViewport()
+        try await checkColor(location, palette: 3)
+    }
+    editor.toggleDiagrams(nil)
+    #expect(window.contentView === root)
+    #expect(foreground(layout, at: first.location) != Ink.all[3].colors[4])
+    #expect(editor.string.utf8.elementsEqual(text.utf8))
+    #expect(editor.textLayoutManager === layout)
+}
+
+@Test @MainActor func previewColorsOverlappingViewports() async throws {
+    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        .appendingPathComponent("Examples/图表.md")
+    let text = try String(contentsOf: url, encoding: .utf8)
+    let (window, editor) = try openEditor("md", text)
+    defer { editor.cancelPreview(); window.close() }
+    let layout = try #require(editor.textLayoutManager)
+    func offset(_ token: String) -> Int { (text as NSString).range(of: token).location }
+    let content = try #require(layout.textContentManager)
+    layout.ensureLayout(for: content.documentRange)
+    layout.textViewportLayoutController.layoutViewport()
+    editor.toggleDiagrams(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
+    layout.textViewportLayoutController.layoutViewport()
+    for _ in 0..<200 {
+        if foreground(layout, at: offset("flowchart")) == editor.ink.colors[4] { break }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    #expect(foreground(layout, at: offset("flowchart")) == editor.ink.colors[4])
+    // Model plain fragments prefetched beyond the viewport before the scan finished.
+    let start = try #require(layout.textViewportLayoutController.viewportRange?.endLocation)
+    let tail = try #require(NSTextRange(location: start, end: content.documentRange.endLocation))
+    layout.setRenderingAttributes([:], for: tail)
+    for fence in ["geojson", "mermaid", "geojson"] {
+        editor.moveToOffset(offset("```" + fence), alignTop: true)
+        editor.needsLayout = true
+        window.contentView?.layoutSubtreeIfNeeded()
+        guard fence == "geojson" else { continue }
+        for (token, role) in [("FeatureCollection", 5), ("properties", 3), ("起点", 5),
+                              ("Point", 5), ("113.9498", 6), ("LineString", 5), ("113.976", 6)] {
+            #expect(foreground(layout, at: offset(token)) == editor.ink.colors[role], "\(token)")
+        }
+    }
+    #expect(editor.string == text)
+}
+
+@Test @MainActor func codeIndentationAndLineEndings() throws {
+    for (suffix, newline, expected) in [("swift", "\r\n", "\t  "), ("json", "\n", "\t  "),
+                                       ("md", "\r", ""), ("txt", "\n", "")] {
+        let text = "线路🌿" + newline + "\t  记录"
+        let (window, editor) = try openEditor(suffix, text)
+        defer { window.close() }
+        editor.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+        editor.insertNewline(nil)
+        #expect(editor.string.utf8.elementsEqual((text + newline + expected).utf8))
+        #expect(editor.lines.count == 3)
+        #expect(editor.selectedRange().location == editor.lines.length)
+    }
+}
+
+@Test @MainActor func changeModePreservesContent() throws {
+    let text = "# 标题\n\nHello 🌿\n"
+    let (window, editor) = try openEditor("md", text)
+    defer { window.close() }
+    let selection = (text as NSString).range(of: "Hello")
+    editor.setSelectedRange(selection)
+    for ext in ["swift", "txt", "json", "md"] {
+        editor.selectMode(Mode.detect(URL(fileURLWithPath: "/tmp/draft." + ext)))
+        let style = editor.textStorage?.attribute(.paragraphStyle, at: selection.location, effectiveRange: nil) as? NSParagraphStyle
+        #expect(style?.lineSpacing == (editor.mode.writing ? 7 : 4))
+        #expect(editor.string.utf8.elementsEqual(text.utf8))
+        #expect(editor.selectedRange() == selection)
+        #expect(editor.textLayoutManager != nil)
+    }
+}
+
+@Test @MainActor func rulerStopsAtViewportEvenWithUnreliableFrames() throws {
+    let (window, editor) = try openEditor("log", String(repeating: "INFO task\n", count: 4_096))
+    defer { window.close() }
+    let layout = try #require(editor.textLayoutManager)
+    let content = try #require(layout.textContentManager)
+    let ruler = try #require(editor.enclosingScrollView?.verticalRulerView as? LineNumbers)
+    window.contentView?.layoutSubtreeIfNeeded()
+    layout.textViewportLayoutController.layoutViewport()
+    let viewport = try #require(layout.textViewportLayoutController.viewportRange)
+    let end = content.offset(from: content.documentRange.location, to: viewport.endLocation)
+    #expect(end > 0 && end < editor.lines.length)
+    var validated = 0
+    layout.renderingAttributesValidator = { _, _ in validated += 1 }
+    layout.invalidateRenderingAttributes(for: content.documentRange)
+    let bitmap = try #require(ruler.bitmapImageRepForCachingDisplay(in: ruler.bounds))
+    let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap))
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    NSGraphicsContext.current = context
+    // Force the geometric stop to be ineffective, as for a stream of zero frames.
+    ruler.draw(NSRect(x: 0, y: 0, width: ruler.bounds.width, height: 1_000_000))
+    #expect(validated <= editor.lines.line(at: end) + 2)
+}
+
+@Test @MainActor func mermaidSelection() async throws {
+    let result = try await RenderedDiagram.make(.mermaid, source: "flowchart LR\n Alpha --> Beta", theme: .init(prefersDark: false))
+    guard case let .vector(data, _) = result else { Issue.record("Expected a Mermaid page"); return }
+    let view = try #require(MermaidPage(data: data))
+    #expect(!view.bounds.isEmpty)
+    view.selectAll(nil)
+    let selection = try #require(view.selection?.string)
+    #expect(selection.contains("Alpha") && selection.contains("Beta"))
+}
+
+private final class LayoutCounter: NSObject, NSTextLayoutManagerDelegate {
+    var count = 0
+    func textLayoutManager(_ textLayoutManager: NSTextLayoutManager,
+                           textLayoutFragmentFor location: any NSTextLocation,
+                           in textElement: NSTextElement) -> NSTextLayoutFragment {
+        count += 1
+        return NSTextLayoutFragment(textElement: textElement, range: textElement.elementRange)
+    }
+}
+
+@Test @MainActor func midLineEditKeepsLayoutLocal() async throws {
+    let text = "{\"frames\":  [" + String(repeating: "12,", count: 349_520) + "0]}"
+    let (window, editor) = try openEditor("json", text)
+    defer { window.close() }
+    let layout = try #require(editor.textLayoutManager)
+    let counter = LayoutCounter()
+    layout.delegate = counter
+    func flush() {
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        CATransaction.flush()
+    }
+    window.makeFirstResponder(editor)
+    flush()
+    var peak = 0
+    for batch in 0...1 {
+        editor.moveToOffset(batch * editor.lines.length / 2)
+        flush()
+        for i in 0..<16 {
+            counter.count = 0
+            editor.insertText(i.isMultiple(of: 4) ? "文" : "a", replacementRange: editor.selectedRange())
+            flush()
+            peak = max(peak, counter.count)
+            try await Task.sleep(for: .milliseconds(2))
+        }
+    }
+    // This document contains 2,048 slices. Detect a prefix walk without a timing limit.
+    #expect(peak > 0)
+    #expect(peak < 256)
+}
+
+@Test(arguments: [true, false]) @MainActor func tailEditingKeepsTheNewLineVisible(indexed: Bool) throws {
+    let prefix = indexed ? String(repeating: "天光、潮汐、候鸟与桥下的倒影 🌅 ", count: 390_000)
+                         : String(repeating: "x", count: LineMap.limit)
+    let source = "[\"" + prefix + "\",\n" + String(repeating: "{\"ok\":true},\n", count: 5_000) + "0]\n"
+    let (window, editor) = try openEditor("json", source)
+    defer { window.close() }
+    #expect(editor.lines.available == indexed)
+    let layout = try #require(editor.textLayoutManager)
+    let content = try #require(layout.textContentManager)
+    let counter = LayoutCounter()
+    layout.delegate = counter
+    window.contentView?.layoutSubtreeIfNeeded()
+    editor.moveToOffset(editor.lines.length)
+    layout.textViewportLayoutController.layoutViewport()
+    for letter in ["文", "a"] {
+        counter.count = 0
+        editor.insertText(letter, replacementRange: editor.selectedRange())
+        window.contentView?.layoutSubtreeIfNeeded()
+        layout.textViewportLayoutController.layoutViewport()
+        let range = try #require(layout.textViewportLayoutController.viewportRange)
+        #expect(content.offset(from: content.documentRange.location, to: range.endLocation) == editor.lines.length)
+        #expect(editor.selectedRange().location == editor.lines.length)
+        #expect(counter.count < 256)
+    }
+    #expect(editor.textStorage?.mutableString.substring(from: source.utf16.count) == "文a")
+}
+
+@Test @MainActor func singleLineLayoutAfterEdits() throws {
+    let text = String(repeating: "x", count: 511) + "👩🏽‍💻" + String(repeating: "z", count: 20_000)
+    let (window, editor) = try openEditor("json", text)
+    defer { window.close() }
+    let layout = try #require(editor.textLayoutManager)
+    let storage = try #require(layout.textContentManager as? LeafStorage)
+    func verify(_ expected: String) {
+        var rendered = ""
+        _ = layout.enumerateTextLayoutFragments(from: storage.documentRange.location, options: [.ensuresLayout]) { fragment in
+            rendered += (fragment.textElement as? NSTextParagraph)?.attributedString.string ?? ""
+            return true
+        }
+        #expect(rendered.utf8.elementsEqual(expected.utf8))
+        #expect(editor.string.utf8.elementsEqual(expected.utf8))
+    }
+    var current = text
+    verify(current)
+    for (range, insert) in [(NSRange(location: 511, length: "👩🏽‍💻".utf16.count), "文"),
+                            (NSRange(location: 511, length: 1), "叶"),
+                            (NSRange(location: 512, length: 0), "\r\n"),
+                            (NSRange(location: 512, length: 2), ""),
+                            (NSRange(location: 1, length: 0), "首行\r\n"),
+                            (NSRange(location: 20_510, length: 0), "\r\n尾行"),
+                            (NSRange(location: 2, length: 4), "跨行🌿"),
+                            (NSRange(location: 510, length: 1), "e\u{301}")] {
+        editor.setSelectedRange(range)
+        editor.insertText(insert, replacementRange: range)
+        current = (current as NSString).replacingCharacters(in: range, with: insert)
+        #expect(editor.selectedRange().location == range.location + insert.utf16.count)
+        verify(current)
+    }
+}
+
+@Test @MainActor func replaceLargeDocumentAndIndentWithoutIndex() throws {
+    let (window, editor) = try openEditor("swift", "let a = 1\n")
+    defer { window.close() }
+    let layout = try #require(editor.textLayoutManager)
+    let row = "\t  let number = 42\r\n"
+    let font = try #require(editor.font)
+    let text = String(repeating: row, count: LineMap.limit / row.utf8.count + 1)
+    let source = try Source(Data(text.utf8))
+    #expect(source.usePages)
+    editor.replaceContents(with: source)
+    // Avoid rendering a multi-megabyte attributed string in failure diagnostics.
+    let paged = editor.textStorage is PagedStorage
+    #expect(paged)
+    #expect(!editor.lines.available)
+    let offset = text.utf16.count - 2
+    editor.setSelectedRange(NSRange(location: offset, length: 0))
+    editor.insertNewline(nil)
+    let span = NSRange(location: offset, length: editor.selectedRange().location - offset)
+    #expect(editor.textStorage?.mutableString.substring(with: span) == "\r\n\t  ")
+    #expect(editor.selectedRange().location == offset + 5)
+    #expect(editor.lines.length == text.utf16.count + 5)
+    let restored = "let name = \"叶🌿\"\n\nlet x = 1\n"
+    editor.replaceContents(with: try Source(Data(restored.utf8)))
+    let stillPaged = editor.textStorage is PagedStorage
+    #expect(!stillPaged)
+    #expect(editor.textLayoutManager === layout)
+    #expect(editor.string == restored)
+    #expect(editor.lines.count == 4)
+    editor.setSelectedRange(NSRange(location: 0, length: 0))
+    editor.insertText("a\n", replacementRange: editor.selectedRange())
+    #expect(editor.lines.count == 5)
+    #expect(editor.string == "a\n" + restored)
+    #expect(editor.textStorage?.attribute(.font, at: 2, effectiveRange: nil) as? NSFont == font)
+}
+
+@Test @MainActor func unindexedParagraphAfterSplices() throws {
+    let head = String(repeating: "x", count: LineMap.limit + 49)
+    let (window, editor) = try openEditor("json", head + "\r\nnext\n")
+    defer { window.close() }
+    let layout = try #require(editor.textLayoutManager)
+    let storage = try #require(layout.textContentManager as? LeafStorage)
+    #expect(!editor.lines.available)
+    func part(at offset: Int, endsWith: String) throws {
+        let origin = storage.documentRange.location
+        let anchor = try #require(storage.location(origin, offsetBy: offset))
+        var checked = false
+        _ = storage.enumerateTextElements(from: anchor) { element in
+            guard let p = element as? NSTextParagraph, let r = p.elementRange else { return false }
+            let start = storage.offset(from: origin, to: r.location)
+            let value = p.attributedString.string
+            #expect(start <= offset && offset < start + value.utf16.count)
+            #expect(value.utf16.count <= 514)
+            #expect(value.hasSuffix(endsWith))
+            checked = true
+            return false
+        }
+        #expect(checked)
+    }
+    var tail = head.utf16.count
+    try part(at: tail, endsWith: "x\r\n")
+    editor.insertText("🌿", replacementRange: NSRange(location: 513, length: 0))
+    tail += 2
+    try part(at: tail + 1, endsWith: "x\r\n")
+    editor.insertText("\n", replacementRange: NSRange(location: 19, length: 0))
+    tail += 1
+    try part(at: 0, endsWith: "x\n")
+    try part(at: tail, endsWith: "x\r\n")
+    editor.insertText("z", replacementRange: NSRange(location: tail, length: 2))
+    try part(at: tail + 1, endsWith: "znext\n")
+    #expect(editor.lines.length == tail + 6)
+}
+
+@Test @MainActor func longMarkdownKeepsHeadings() throws {
+    let text = "# 标题\n" + String(repeating: "s", count: 20_000) + "\n## 二级\n"
+    let (window, editor) = try openEditor("md", text)
+    defer { window.close() }
+    let layout = try #require(editor.textLayoutManager)
+    let storage = try #require(layout.textContentManager as? LeafStorage)
+    var sizes = [CGFloat]()
+    _ = storage.enumerateTextElements(from: nil) { element in
+        if let text = (element as? NSTextParagraph)?.attributedString, text.string.hasPrefix("#"),
+           let font = text.attribute(.font, at: 0, effectiveRange: nil) as? NSFont {
+            sizes.append(font.pointSize)
+        }
+        return true
+    }
+    try #require(sizes.count == 2)
+    #expect(sizes[0] > sizes[1] && sizes[1] > 18)
+    #expect(editor.string.utf8.elementsEqual(text.utf8))
+}

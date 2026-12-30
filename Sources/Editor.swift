@@ -1,0 +1,580 @@
+import AppKit
+
+// A wheel without gesture phases does not send didEndLiveScroll.
+final class SourceScroll: NSScrollView {
+    override func scrollWheel(with event: NSEvent) {
+        super.scrollWheel(with: event)
+        if event.phase.isEmpty, event.momentumPhase.isEmpty {
+            (documentView as? LeafEditor)?.markdownPreview?.wheelScrolled()
+        }
+    }
+}
+
+final class LeafEditor: NSTextView {
+    private let tools = WindowTools()
+    private let documentStorage = LeafStorage()
+    private var lexer: Lexer?
+    private var hasLongLines = false
+    private var zoomDelta: CGFloat = 0
+    private(set) var readingDelta: CGFloat = 0
+    var markdownPreview: MarkdownPreview? { tools.markdown }
+    private(set) var mode = Mode.all[0]
+    private(set) var wraps = true
+    private(set) var showsNumbers = false
+    private(set) var lines = LineMap()
+    private(set) var previewInk: Int?
+    private var ready = false
+    private var ruler: LineNumbers?
+    var lineBreak = "\n"
+    var hasBOM = false
+    private var appliedInk: Ink?
+    private var deferredInk = false
+    var ink: Ink { appliedInk ?? Ink.all[0] }
+    private var caretLine = 0
+
+    // A single, top-aligned container always starts at its inset. Asking
+    // AppKit to infer this origin can force layout of every line on resize.
+    override var textContainerOrigin: NSPoint {
+        NSPoint(x: textContainerInset.width, y: textContainerInset.height)
+    }
+
+    func install(in window: NSWindow, root: NSView, scroll: NSScrollView, modeID: Int, preview: Int?) {
+        previewInk = preview
+        if let layout = textLayoutManager {
+            layout.replace(documentStorage)
+            let navigation = LeafNavigation(dataSource: layout)
+            navigation.storage = documentStorage
+            layout.textSelectionNavigation = navigation
+        }
+        isRichText = false
+        importsGraphics = false
+        allowsUndo = true
+        usesFindBar = true
+        isIncrementalSearchingEnabled = true
+        usesAdaptiveColorMappingForDarkAppearance = false
+        isAutomaticQuoteSubstitutionEnabled = false
+        isAutomaticDashSubstitutionEnabled = false
+        isAutomaticSpellingCorrectionEnabled = false
+        isAutomaticTextReplacementEnabled = false
+        isAutomaticLinkDetectionEnabled = false
+        isContinuousSpellCheckingEnabled = false
+        isVerticallyResizable = true
+        maxSize = NSSize(width: 10_000_000, height: CGFloat.greatestFiniteMagnitude)
+        frame = NSRect(origin: .zero, size: scroll.contentSize)
+        scroll.documentView = self
+        scroll.contentView.postsBoundsChangedNotifications = true
+        scroll.contentView.postsFrameChangedNotifications = true
+        tools.install(self, window: window, root: root)
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(viewChanged(_:)), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
+        center.addObserver(self, selector: #selector(resized(_:)), name: NSView.frameDidChangeNotification, object: scroll.contentView)
+        center.addObserver(self, selector: #selector(themeChanged(_:)), name: .leafTheme, object: nil)
+        center.addObserver(self, selector: #selector(selectionChanged(_:)), name: NSTextView.didChangeSelectionNotification, object: self)
+        observeStorage()
+        textLayoutManager?.renderingAttributesValidator = { [weak self] layout, fragment in
+            self?.tint(layout, fragment: fragment)
+        }
+        ready = true
+        selectMode(modeID)
+        applyInk()
+        updatePosition()
+    }
+
+    private func observeStorage() {
+        guard let textStorage else { return }
+        // Read the character edit before attribute fixing can expand it to a whole paragraph.
+        NotificationCenter.default.addObserver(self, selector: #selector(storageChanged(_:)),
+            name: NSTextStorage.willProcessEditingNotification, object: textStorage)
+    }
+
+    @objc private func storageChanged(_ note: Notification) {
+        guard let store = note.object as? NSTextStorage, store.editedMask.contains(.editedCharacters) else { return }
+        diagramAnchor = nil
+        let wasAvailable = lines.available
+        let previousCount = lines.count
+        documentStorage.layoutLines = nil
+        lines.edit(store.mutableString, range: store.editedRange, delta: store.changeInLength)
+        if hasLongLines || lines.available && lines.count == 1 {
+            documentStorage.layoutLines = lines
+        }
+        tools.preview?.refresh(afterEdit: true)
+        tools.markdown?.refresh(delay: store.length < 4_096 ? 60 : 110, follow: true)
+        if lines.available != wasAvailable {
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.isIncrementalSearchingEnabled = self.lines.available
+                self.syncLineNumbers()
+            }
+        }
+        if wraps || lines.count != previousCount { ruler?.needsDisplay = true }
+    }
+    func replaceContents(with source: Source) {
+        if source.usePages != (textStorage is PagedStorage) {
+            setSelectedRange(NSRange(location: 0, length: 0))
+            NotificationCenter.default.removeObserver(self, name: NSTextStorage.willProcessEditingNotification, object: textStorage)
+            documentStorage.textStorage = source.usePages ? PagedStorage() : NSTextStorage()
+            lines = LineMap()
+            observeStorage()
+        }
+        lineBreak = source.newline
+        hasBOM = source.bom
+        hasLongLines = source.hasLongLines
+        if hasLongLines && !wraps { wrap(true) }
+        (textStorage as? PagedStorage)?.useLargePages = hasLongLines
+        string = source.text
+        if let store = textStorage, lines.length != store.length {
+            lines = LineMap()
+            lines.edit(store.mutableString, range: NSRange(location: 0, length: store.length), delta: store.length)
+        }
+        isIncrementalSearchingEnabled = lines.available
+        setSelectedRange(NSRange(location: 0, length: 0))
+        updatePosition()
+        syncLineNumbers()
+    }
+    @objc private func selectionChanged(_ note: Notification) {
+        if ready {
+            updatePosition()
+            tools.preview?.followCaret()
+            tools.markdown?.followCaret()
+        }
+    }
+    private func updatePosition() {
+        let i = min(selectedRange().location, lines.length)
+        let ending = lineBreak == "\r\n" ? "CRLF" : (lineBreak == "\r" ? "CR" : "LF")
+        let encoding = hasBOM ? "UTF-8 BOM" : "UTF-8"
+        let n = lines.line(at: i)
+        if n != caretLine {
+            caretLine = n
+            ruler?.needsDisplay = true
+        }
+        let location = "\(n + 1) : \(i - lines.start(n) + 1)"
+        let label = lines.available ? location : encoding
+        let tip = "\(encoding) · \(ending)\n" + (lines.available ? "行号与 UTF-16 列号，点按跳转" : "大文件已暂停行号索引")
+        tools.updatePosition(label, help: tip, available: lines.available)
+    }
+    @objc private func themeChanged(_ note: Notification) {
+        // Initial capture palettes give way to the user's first explicit choice.
+        if previewInk != nil { setPreviewTheme(nil) }
+        else { applyInk() }
+    }
+    private var painted: NSRange?
+    private var diagramAnchor: (range: NSRange, y: CGFloat)?
+
+    override func layout() {
+        super.layout()
+        // The clip view can scroll before TextKit installs the new viewport.
+        if painted != nil { paintViewport() }
+    }
+
+    @objc private func viewChanged(_ note: Notification) {
+        ruler?.needsDisplay = true
+    }
+    @objc private func resized(_ note: Notification) {
+        guard ready else { return }
+        fitPage()
+        viewChanged(note)
+        if !inLiveResize { finishReflow() }
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        finishReflow()
+    }
+
+    private func finishReflow() {
+        guard wraps else { return }
+        // The clip frame notification can precede TextKit's new viewport.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, !self.inLiveResize else { return }
+            self.needsLayout = true
+            guard let anchor = self.diagramAnchor, self.tools.preview != nil,
+                  !self.hasMarkedText(), self.selectedRange() == anchor.range,
+                  abs(self.visibleRect.minY - anchor.y) < 1 else { return }
+            self.layoutSubtreeIfNeeded()
+            self.scrollRangeToVisible(anchor.range)
+            self.alignDiagram(anchor.range)
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if ready { applyInk() }
+    }
+    func setPreviewTheme(_ index: Int?) {
+        previewInk = index
+        window?.appearance = index.flatMap { Ink.all[$0].appearance }
+        applyInk()
+    }
+    private func applyInk() {
+        deferredInk = hasMarkedText()
+        guard !deferredInk else { return }
+        let palette = previewInk.map { Ink.all[$0] } ?? Theme.current.ink(for: effectiveAppearance)
+        guard palette.name != appliedInk?.name else { return }
+        appliedInk = palette
+        let colors = palette.colors
+        window?.backgroundColor = colors[0]
+        backgroundColor = colors[0]
+        enclosingScrollView?.backgroundColor = colors[0]
+        // Setting NSTextView.textColor rewrites the whole attributed string
+        // and invalidates geometry. Only set the initial empty-view default.
+        if textStorage?.length == 0 { textColor = colors[1] }
+        tools.preview?.recolor()
+        tools.markdown?.recolor()
+        ruler?.needsDisplay = true
+        selectedTextAttributes = [.backgroundColor: colors[2], .foregroundColor: colors[1]]
+        insertionPointColor = colors[3]
+        invalidateTint(recoloring: true)
+    }
+    func selectMode(_ index: Int) {
+        guard Mode.all.indices.contains(index) else { return }
+        mode = Mode.all[index]
+        (textLayoutManager?.textContentManager as? NSTextContentStorage)?.delegate =
+            mode.style == "md" ? MarkdownParagraphs.shared : nil
+        tools.setMode(index)
+        lexer = Lexer(mode)
+        showsNumbers = !mode.writing
+        applyFont()
+        syncLineNumbers()
+        wrap(mode.writing || hasLongLines)
+        invalidateTint()
+    }
+    private var prose: Bool { mode.writing && tools.preview == nil }
+
+    func updatePreviewLayout() {
+        diagramAnchor = nil
+        let anchor = reflowAnchor
+        if mode.style == "md" {
+            applyFont()
+            invalidateTint()
+        }
+        fitPage()
+        if let anchor { scrollRangeToVisible(anchor) }
+    }
+    // A font change invalidates the old height estimate. Preserve a visible
+    // insertion point or the current paragraph if the user scrolled away.
+    var reflowAnchor: NSRange? {
+        guard visibleRect.minY > 0, !hasMarkedText(), let lm = textLayoutManager,
+              let content = lm.textContentManager else { return nil }
+        var position = selectedRange().location
+        if let viewport = lm.textViewportLayoutController.viewportRange, !viewport.isEmpty {
+            let start = content.offset(from: content.documentRange.location, to: viewport.location)
+            let end = content.offset(from: content.documentRange.location, to: viewport.endLocation)
+            if position < start || position > end { position = start }
+        }
+        guard position >= 0, position <= lines.length else { return nil }
+        return NSRange(location: position, length: 0)
+    }
+    private func applyFont() {
+        let size = max(10, min(40, (prose ? 18 : 16) + zoomDelta))
+        font = prose ? .systemFont(ofSize: size) : .monospacedSystemFont(ofSize: size, weight: .regular)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineSpacing = prose ? 7 : 4
+        if defaultParagraphStyle?.lineSpacing != paragraph.lineSpacing, let textStorage, textStorage.length > 0 {
+            textStorage.addAttribute(.paragraphStyle, value: paragraph,
+                                     range: NSRange(location: 0, length: textStorage.length))
+        }
+        defaultParagraphStyle = paragraph
+        var attributes = typingAttributes
+        attributes[.paragraphStyle] = paragraph
+        typingAttributes = attributes
+    }
+    @objc func scaleText(_ sender: NSMenuItem) {
+        if let preview = tools.markdown {
+            readingDelta = sender.tag == 0 ? 0 : max(-4, min(16, readingDelta + CGFloat(sender.tag)))
+            preview.updateControls()
+            preview.refresh()
+            if !preview.split { return }
+        }
+        zoomDelta = sender.tag == 0 ? 0 : max(-4, min(22, zoomDelta + CGFloat(sender.tag)))
+        let anchor = reflowAnchor
+        applyFont()
+        syncLineNumbers()
+        if let anchor { scrollRangeToVisible(anchor) }
+    }
+    @discardableResult func dismissPreview() -> Bool { tools.dismissMode() }
+    override func cancelOperation(_ sender: Any?) {
+        if hasMarkedText() || enclosingScrollView?.isFindBarVisible == true || !dismissPreview() {
+            super.cancelOperation(sender)
+        }
+    }
+    @objc func toggleFocusView(_ sender: Any?) { tools.toggleFocus() }
+    func cancelPreview() {
+        tools.preview?.cancel()
+        tools.markdown?.cancel()
+    }
+    @objc func toggleMarkdown(_ sender: Any?) { tools.toggleMarkdown(split: true) }
+    @objc func toggleReading(_ sender: Any?) { tools.toggleMarkdown(split: false) }
+    @objc func toggleDiagrams(_ sender: Any?) { tools.togglePreview() }
+    func openDiagram(at offset: Int) { tools.togglePreview(at: offset) }
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(toggleReading(_:)), #selector(toggleMarkdown(_:)):
+            let split = menuItem.action == #selector(toggleMarkdown(_:))
+            menuItem.state = tools.markdown?.split == split ? .on : .off
+            return mode.style == "md"
+        case #selector(toggleDiagrams(_:)):
+            menuItem.state = tools.preview == nil ? .off : .on
+            return mode.supportsDiagrams
+        case #selector(toggleFocusView(_:)):
+            menuItem.state = tools.isFocused ? .on : .off
+            return true
+        case #selector(toggleWrap(_:)):
+            menuItem.state = wraps ? .on : .off
+            return true
+        case #selector(toggleNumbers(_:)):
+            menuItem.state = showsNumbers && lines.available ? .on : .off
+            return lines.available
+        case #selector(jumpToLine(_:)): return lines.available
+        case #selector(markup(_:)): return mode.style == "md" && !hasMarkedText()
+        default: return super.validateMenuItem(menuItem)
+        }
+    }
+    @objc func toggleNumbers(_ sender: Any?) {
+        showsNumbers.toggle()
+        syncLineNumbers()
+        needsDisplay = true
+    }
+    @objc func toggleWrap(_ sender: Any?) { wrap(!wraps) }
+    private func wrap(_ flag: Bool) {
+        guard let scroll = enclosingScrollView, let container = textContainer else { return }
+        wraps = flag
+        scroll.hasHorizontalScroller = !flag
+        isHorizontallyResizable = !flag
+        autoresizingMask = flag ? [.width] : []
+        // AppKit can track wrapped code. Prose needs its variable reading
+        // inset subtracted by fitPage even when the view width stays fixed.
+        container.widthTracksTextView = flag && !mode.writing
+        fitPage()
+        documentStorage.segmentsEnabled = flag
+        if flag { scrollToLeadingEdge(at: scroll.contentView.bounds.minY) }
+        needsDisplay = true
+    }
+
+    // The vertical ruler is an inset of the clip view. Zero can place the
+    // first few columns under it when a split narrows an unwrapped line.
+    private func scrollToLeadingEdge(at y: CGFloat) {
+        guard let clip = enclosingScrollView?.contentView else { return }
+        scroll(NSPoint(x: -clip.contentInsets.left, y: y))
+    }
+    private func fitPage() {
+        guard let scroll = enclosingScrollView, let container = textContainer else { return }
+        let size = scroll.contentSize
+        guard size.width > 0 else { return }
+        let measure = min(820, max(520, (font?.pointSize ?? 18) * 36))
+        let proseInset = max(24, (size.width - measure) / 2)
+        let margin = prose && wraps ? proseInset : (scroll.rulersVisible ? 12 : 22)
+        let inset = NSSize(width: margin, height: prose ? 30 : 22)
+        if textContainerInset != inset { textContainerInset = inset }
+        let minimum = NSSize(width: size.width, height: max(0, size.height - 1))
+        if minSize != minimum { minSize = minimum }
+        if (wraps && frame.width != size.width) || frame.width < size.width || frame.height < minimum.height {
+            setFrameSize(NSSize(width: wraps ? size.width : max(size.width, frame.width),
+                                height: max(minimum.height, frame.height)))
+        }
+        let width = wraps ? max(1, size.width - margin * 2) : 10_000_000
+        // AppKit can supply the right width with a finite initial height.
+        // Seeking past that height would force layout from the start.
+        if abs(container.size.width - width) > 0.5 || container.size.height != .greatestFiniteMagnitude {
+            container.size = NSSize(width: width, height: CGFloat.greatestFiniteMagnitude)
+        }
+    }
+
+    private func syncLineNumbers() {
+        guard let scroll = enclosingScrollView else { return }
+        let visible = showsNumbers && lines.available
+        if visible {
+            if ruler == nil {
+                let numbers = LineNumbers(scrollView: scroll, orientation: .verticalRuler)
+                numbers.clipsToBounds = true
+                numbers.reservedThicknessForMarkers = 0
+                numbers.clientView = self
+                scroll.hasHorizontalRuler = false
+                scroll.verticalRulerView = numbers
+                scroll.hasVerticalRuler = true
+                ruler = numbers
+            }
+            let digit = min(18, max(11, (font?.pointSize ?? 16) - 3))
+            ruler?.ruleThickness = max(49, 19 + CGFloat(String(lines.count).count) * digit * 0.68)
+            ruler?.needsDisplay = true
+        }
+        if scroll.rulersVisible != visible { scroll.rulersVisible = visible }
+        fitPage()
+    }
+
+    func moveToOffset(_ offset: Int, alignTop: Bool = false) {
+        guard offset >= 0, offset <= (textStorage?.length ?? 0) else { return }
+        let target = NSRange(location: offset, length: 0)
+        window?.makeFirstResponder(self)
+        setSelectedRange(target)
+        revealSelection()
+        if alignTop { alignDiagram(target) }
+    }
+
+    func revealSelection() {
+        let target = selectedRange()
+        scrollRangeToVisible(target)
+        if !wraps, target.length == 0, lines.available, lines.start(lines.line(at: target.location)) == target.location {
+            scrollToLeadingEdge(at: visibleRect.minY)
+        }
+    }
+
+    private func alignDiagram(_ target: NSRange) {
+        guard let window, let layout = textLayoutManager else { return }
+        defer { diagramAnchor = (target, visibleRect.minY) }
+        var rect = firstRect(forCharacterRange: target, actualRange: nil)
+        if rect.height == 0 {
+            layout.textViewportLayoutController.layoutViewport()
+            rect = firstRect(forCharacterRange: target, actualRange: nil)
+        }
+        guard rect.height > 0 else { return }
+        let y = convert(window.convertFromScreen(rect), from: nil).minY
+        scrollToLeadingEdge(at: max(0, y - 24))
+        // On a diagram jump, spend a little of the top padding to finish
+        // the last visible line. Never snap normal trackpad scrolling.
+        layout.textViewportLayoutController.layoutViewport()
+        let bottom = visibleRect.maxY - textContainerOrigin.y
+        guard let fragment = layout.textLayoutFragment(for: NSPoint(x: 1, y: bottom - 0.5)) else { return }
+        let edge = bottom - fragment.layoutFragmentFrame.minY
+        if let line = fragment.textLineFragments.first(where: {
+            $0.typographicBounds.minY < edge - 0.5 && $0.typographicBounds.maxY > edge + 0.5
+        }) {
+            let delta = ceil(line.typographicBounds.maxY - edge) + 1
+            if delta <= y - visibleRect.minY - 6 {
+                scrollToLeadingEdge(at: visibleRect.minY + delta)
+            }
+        }
+    }
+
+    @objc func jumpToLine(_ sender: Any?) {
+        guard let window, lines.available else { NSSound.beep(); return }
+        window.askForPosition("前往行", label: "行号", current: lines.line(at: selectedRange().location) + 1,
+                              maximum: lines.count) { [weak self] number in
+            guard let self, lines.available, number <= lines.count else { return }
+            moveToOffset(lines.start(number - 1))
+        }
+    }
+    override func insertNewline(_ sender: Any?) {
+        guard !hasMarkedText(), selectedRanges.count == 1, let text = textStorage?.mutableString else {
+            return super.insertNewline(sender)
+        }
+        let selection = selectedRange()
+        var insertion = lineBreak
+        if !mode.writing, mode.style != "log", mode.style != "data" {
+            let start = lines.available ? lines.start(lines.line(at: selection.location)) :
+                text.lineRange(for: NSRange(location: selection.location, length: 0)).location
+            var end = start
+            while end < selection.location, end - start < 256 {
+                let character = text.character(at: end)
+                guard character == 32 || character == 9 else { break }
+                end += 1
+            }
+            if end > start { insertion += text.substring(with: NSRange(location: start, length: end - start)) }
+        }
+        if insertion == "\n" { return super.insertNewline(sender) }
+        insertText(insertion, replacementRange: selection)
+    }
+    @objc func markup(_ sender: NSMenuItem) {
+        guard !hasMarkedText(), let storage = textStorage else { return }
+        let r = selectedRange()
+        let token = sender.tag == 1 ? "**" : (sender.tag == 2 ? "*" : "\u{60}")
+        let part = storage.mutableString.substring(with: r)
+        insertText(token + part + token, replacementRange: r)
+        let next = NSRange(location: r.location + token.utf16.count, length: r.length)
+        if NSMaxRange(next) <= storage.length { setSelectedRange(next) }
+    }
+    // Composition can end without replacing the marked characters.
+    override func unmarkText() {
+        super.unmarkText()
+        if deferredInk { applyInk() }
+    }
+    override func didChangeText() {
+        super.didChangeText()
+        updatePosition()
+        if deferredInk { applyInk() }
+    }
+
+    // TextKit 2 may discard rendering attributes whenever a fragment is
+    // laid out again, including theme and window appearance changes.
+    func invalidateTint(recoloring: Bool = false) {
+        guard let lm = textLayoutManager, let content = lm.textContentManager else { return }
+        lm.invalidateRenderingAttributes(for: content.documentRange)
+        painted = nil
+        // A fence scan changes colors without editing characters. Notify TextKit
+        // about just the visible attributes so it also replaces cached layers.
+        if !recoloring, mode.style == "md", tools.preview != nil, !hasMarkedText(),
+           let viewport = lm.textViewportLayoutController.viewportRange, let textStorage {
+            let start = content.offset(from: content.documentRange.location, to: viewport.location)
+            let count = content.offset(from: viewport.location, to: viewport.endLocation)
+            if start >= 0, count > 0, count <= textStorage.length - start {
+                textStorage.edited(.editedAttributes, range: NSRange(location: start, length: count), changeInLength: 0)
+            }
+        }
+        lm.setRenderingAttributes([.foregroundColor: ink.colors[1]], for: content.documentRange)
+        paintViewport()
+        needsDisplay = true
+    }
+
+    // TextKit can reuse layers prepared outside the visible area without
+    // re-running its validator. Limit repainting to newly revealed rows.
+    private func paintViewport() {
+        guard lexer != nil, lines.available, !hasMarkedText(), let lm = textLayoutManager,
+              let content = lm.textContentManager, let viewport = lm.textViewportLayoutController.viewportRange else { return }
+        let start = content.offset(from: content.documentRange.location, to: viewport.location)
+        let count = content.offset(from: viewport.location, to: viewport.endLocation)
+        let current = NSRange(location: start, length: count)
+        guard start >= 0, count > 0, NSMaxRange(current) <= lines.length, current != painted else { return }
+        let previous = painted
+        painted = current
+        _ = lm.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
+            let range = fragment.rangeInElement
+            guard range.location.compare(viewport.endLocation) == .orderedAscending else { return false }
+            if let previous, NSLocationInRange(content.offset(from: content.documentRange.location, to: range.location), previous) {
+                return true
+            }
+            self.tint(lm, fragment: fragment)
+            return true
+        }
+    }
+
+    private func tint(_ layout: NSTextLayoutManager, fragment: NSTextLayoutFragment) {
+        guard !hasMarkedText() else { return }
+        layout.setRenderingAttributes([.foregroundColor: ink.colors[1]], for: fragment.rangeInElement)
+        guard let lexer, let paragraph = fragment.textElement as? NSTextParagraph,
+              let range = paragraph.elementRange, let content = layout.textContentManager,
+              paragraph.attributedString.length <= Lexer.lineLimit else { return }
+        let start = content.offset(from: content.documentRange.location, to: range.location)
+        guard start >= 0, start <= lines.length, lines.lineLength(at: start) <= Lexer.lineLimit else { return }
+        let text = paragraph.attributedString.string
+        let palette = ink.colors
+        let kind = mode.style == "md" ? tools.preview?.kind(at: start) : nil
+        for hit in lexer.scan(text, diagram: kind) {
+            guard let a = content.location(range.location, offsetBy: hit.range.location),
+                  let b = content.location(a, offsetBy: hit.range.length),
+                  let span = NSTextRange(location: a, end: b) else { continue }
+            layout.setRenderingAttributes([.foregroundColor: palette[hit.role]], for: span)
+        }
+    }
+}
+
+// Vend styled paragraphs to TextKit 2, leaving the editable UTF-8 source,
+// marked text and undo history untouched.
+private final class MarkdownParagraphs: NSObject, NSTextContentStorageDelegate, Sendable {
+    static let shared = MarkdownParagraphs()
+    func textContentStorage(_ content: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
+        guard range.length >= 3, range.length <= 8192,
+              let storage = content.textStorage else { return nil }
+        let text = storage.mutableString
+        var p = range.location
+        while p < min(range.location + 3, NSMaxRange(range)), text.character(at: p) == 32 { p += 1 }
+        let mark = p
+        while p < NSMaxRange(range), p - mark < 6, text.character(at: p) == 35 { p += 1 }
+        let level = p - mark
+        guard level > 0, p < NSMaxRange(range), [9, 32].contains(text.character(at: p)) else { return nil }
+        let heading = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
+        let base = (heading.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize ?? 18
+        let size = base * (level == 1 ? 1.48 : level == 2 ? 1.2 : 1.06)
+        heading.addAttribute(.font, value: NSFont.systemFont(ofSize: size, weight: level == 1 ? .bold : .semibold),
+                             range: NSRange(location: 0, length: range.length))
+        return NSTextParagraph(attributedString: heading)
+    }
+}

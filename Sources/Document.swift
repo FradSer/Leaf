@@ -1,0 +1,243 @@
+import AppKit
+import Synchronization
+
+// 只读普通文件，拒绝不能无损解码的内容。保留原始 UTF-8 BOM 和已有换行。
+struct Source {
+    let text: String
+    let bom: Bool
+    let newline: String
+    let hasLongLines: Bool
+    let usePages: Bool
+    init(_ data: Data) throws {
+        let prefix = data.starts(with: [0xEF, 0xBB, 0xBF])
+        var ending: String?
+        var longest = 0
+        var bits: UInt8 = 0
+        let decoded = data.withUnsafeBytes { bytes -> String? in
+            var start = prefix ? 3 : 0
+            for i in start..<bytes.count {
+                let byte = bytes[i]
+                guard byte != 0 else { return nil }
+                bits |= byte
+                if byte == 10 || byte == 13 {
+                    if ending == nil {
+                        ending = byte == 10 ? "\n" : (i + 1 < bytes.count && bytes[i + 1] == 10 ? "\r\n" : "\r")
+                    }
+                    longest = max(longest, i - start)
+                    start = i + 1
+                }
+            }
+            longest = max(longest, bytes.count - start)
+            return String(validating: bytes.dropFirst(prefix ? 3 : 0), as: UTF8.self)
+        }
+        guard let decoded else {
+            throw NSError(domain: "Leaf", code: 1, userInfo: [NSLocalizedDescriptionKey:
+                "此文件含空字节或不是有效的 UTF-8 文本。为避免损坏内容，Leaf 没有打开它。"])
+        }
+        text = decoded
+        bom = prefix
+        newline = ending ?? "\n"
+        hasLongLines = longest > LeafStorage.threshold
+        // Page multi-megabyte lines for fast paragraph lookup. Also avoid
+        // promoting an entire large ASCII file on the first Unicode edit.
+        usePages = longest > 4 * 1024 * 1024 || (data.count > LineMap.limit && bits < 128)
+    }
+    static func encode(_ string: String, bom: Bool) -> Data {
+        // Read UTF-16 storage once. Foundation returns the next scalar boundary.
+        let text = string as NSString
+        var data = bom ? Data([0xEF, 0xBB, 0xBF]) : Data()
+        data.reserveCapacity(text.length + data.count)
+        var remaining = NSRange(location: 0, length: text.length)
+        var bytes = [UInt8](repeating: 0, count: min(text.length, 16_384) * 3)
+        while remaining.length > 0 {
+            var used = 0, tail = NSRange()
+            guard text.getBytes(&bytes, maxLength: bytes.count, usedLength: &used,
+                                encoding: String.Encoding.utf8.rawValue, options: [],
+                                range: remaining, remaining: &tail),
+                  used > 0, tail.length < remaining.length else {
+                data.append(contentsOf: text.substring(from: remaining.location).utf8)
+                break
+            }
+            data.append(contentsOf: bytes.prefix(used))
+            remaining = tail
+        }
+        return data
+    }
+}
+
+final class Documents: NSDocumentController, NSMenuDelegate {
+    override func typeForContents(of url: URL) throws -> String { "public.plain-text" }
+    @objc func newTab(_ sender: Any?) {
+        guard let host = NSApp.keyWindow, host.tabbingMode != .disallowed else { newDocument(sender); return }
+        do {
+            let doc = try openUntitledDocumentAndDisplay(false)
+            doc.makeWindowControllers()
+            if let tab = doc.windowControllers.first?.window {
+                host.addTabbedWindow(tab, ordered: .above)
+                tab.makeKeyAndOrderFront(nil)
+            } else { doc.showWindows() }
+        } catch { NSApp.presentError(error) }
+    }
+    override func noteNewRecentDocumentURL(_ url: URL) {
+        if DemoSession.palette(for: url) == nil, url != Benchmark.input {
+            super.noteNewRecentDocumentURL(url)
+        }
+    }
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        let urls = recentDocumentURLs
+        for url in urls {
+            let name = url.lastPathComponent
+            let duplicate = urls.contains { $0 != url && $0.lastPathComponent == name }
+            let title = duplicate ? name + " — " + url.deletingLastPathComponent().lastPathComponent : name
+            let item = menu.addItem(withTitle: title, action: #selector(openRecent(_:)), keyEquivalent: "")
+            item.representedObject = url
+            item.toolTip = url.path
+            item.target = self
+        }
+        if !urls.isEmpty { menu.addItem(.separator()) }
+        menu.addItem(withTitle: "清除菜单", action: #selector(clearRecentDocuments(_:)), keyEquivalent: "").target = self
+    }
+    @objc private func openRecent(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        openDocument(withContentsOf: url, display: true) { _, _, error in
+            if let error, (error as? CocoaError)?.code != .userCancelled { NSApp.presentError(error) }
+        }
+    }
+    override func beginOpenPanel(_ panel: NSOpenPanel, forTypes types: [String]?,
+                                 completionHandler: @escaping (Int) -> Void) {
+        super.beginOpenPanel(panel, forTypes: nil, completionHandler: completionHandler)
+    }
+}
+
+@objc(LeafDocument)
+final class LeafDocument: NSDocument, NSTextViewDelegate {
+    private let inbox = Mutex<Source?>(nil)
+    private(set) var editor: LeafEditor?
+    private var bom = false
+    override class var autosavesInPlace: Bool { false }
+    // Keep NSDocument construction on the main actor. AppKit can otherwise
+    // call the Swift initializer on a background operation queue.
+    override var shouldRunSavePanelWithAccessoryView: Bool { false }
+
+    nonisolated override func read(from url: URL, ofType typeName: String) throws {
+        let info = try url.resourceValues(forKeys: [.isRegularFileKey])
+        guard info.isRegularFile == true else { throw CocoaError(.fileReadUnsupportedScheme) }
+        let data = try Data(contentsOf: url, options: [.mappedIfSafe])
+        let source = try Source(data)
+        inbox.withLock { $0 = source }
+    }
+    override func data(ofType typeName: String) throws -> Data {
+        guard let editor else { throw CocoaError(.fileWriteUnknown) }
+        if let storage = editor.textStorage as? PagedStorage { return storage.data(bom: bom) }
+        return Source.encode(editor.string, bom: bom)
+    }
+    override func prepareSavePanel(_ panel: NSSavePanel) -> Bool {
+        guard super.prepareSavePanel(panel) else { return false }
+        panel.allowedContentTypes = []
+        panel.allowsOtherFileTypes = true
+        panel.isExtensionHidden = false
+        panel.nameFieldStringValue = fileURL?.lastPathComponent ?? ("未命名." + (editor?.mode.suffix ?? "txt"))
+        return true
+    }
+    override var fileURL: URL? {
+        didSet {
+            guard fileURL?.lastPathComponent != oldValue?.lastPathComponent else { return }
+            Task { @MainActor [weak self] in
+                guard let editor = self?.editor, let url = self?.fileURL else { return }
+                let index = Mode.detect(url)
+                if editor.mode.suffix != Mode.all[index].suffix { editor.selectMode(index) }
+            }
+        }
+    }
+    func undoManager(for view: NSTextView) -> UndoManager? { self.undoManager }
+    override func revert(toContentsOf url: URL, ofType typeName: String) throws {
+        try super.revert(toContentsOf: url, ofType: typeName)
+        loadText()
+    }
+    private func loadText() {
+        guard let editor, let source = inbox.withLock({ value in
+            defer { value = nil }
+            return value
+        }) else { return }
+        bom = source.bom
+        editor.replaceContents(with: source)
+    }
+    override func close() {
+        editor?.cancelPreview()
+        super.close()
+    }
+    override func makeWindowControllers() {
+        let preview = DemoSession.palette(for: fileURL)
+        let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1280, height: 820)
+        let size = NSSize(width: min(960, screen.width * 0.89), height: min(662, screen.height * 0.85))
+        let rect = NSRect(origin: .zero, size: size)
+        let window = NSWindow(contentRect: rect,
+                              styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.minSize = NSSize(width: 460, height: 300)
+        let standalone = preview != nil || Benchmark.input != nil
+        window.tabbingMode = standalone ? .disallowed : .automatic
+        window.tabbingIdentifier = "Leaf.Documents"
+        window.titlebarAppearsTransparent = true
+        window.titlebarSeparatorStyle = .none
+        window.isRestorable = !standalone
+        if let preview { window.appearance = Ink.all[preview].appearance }
+        let root = NSView(frame: rect)
+        window.contentView = root
+        let scroll = SourceScroll(frame: root.bounds)
+        scroll.translatesAutoresizingMaskIntoConstraints = false
+        scroll.automaticallyAdjustsContentInsets = false
+        scroll.clipsToBounds = true
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        root.addSubview(scroll)
+        // Content insets alone still let text scroll under the window controls.
+        NSLayoutConstraint.activate([
+            scroll.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: root.safeAreaLayoutGuide.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor)
+        ])
+        let controller = NSWindowController(window: window)
+        if preview != nil { controller.shouldCascadeWindows = false }
+        addWindowController(controller)
+        let view = LeafEditor(usingTextLayoutManager: true)
+        editor = view
+        view.delegate = self
+        view.install(in: window, root: root, scroll: scroll, modeID: Mode.detect(fileURL), preview: preview)
+        loadText()
+        window.center()
+        window.initialFirstResponder = view
+        window.makeFirstResponder(view)
+        DispatchQueue.main.async { [weak view] in
+            view?.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        }
+    }
+
+    var presentationWindow: NSWindow? { windowControllers.first?.window }
+    func prepareExample() throws {
+        presentationWindow?.contentView?.layoutSubtreeIfNeeded()
+        guard let editor, editor.textLayoutManager != nil, let win = presentationWindow,
+              editor.textStorage?.length ?? 0 > 0, editor.previewInk != nil,
+              win.toolbar?.isVisible == true, let root = win.contentView,
+              let glass = root.subviews.compactMap({ $0 as? NSGlassEffectView }).first,
+              glass.style == .regular, glass.contentView is NSStackView,
+              let scroll = editor.enclosingScrollView, !scroll.frame.intersects(glass.frame),
+              win.contentLayoutRect.contains(scroll.frame),
+              !glass.isHidden, glass.bounds.width > 60, glass.bounds.height > 24,
+              root.bounds.contains(glass.frame) else {
+            throw NSError(domain: "Leaf", code: 21, userInfo: [NSLocalizedDescriptionKey: "示例编辑区、工具栏或玻璃控件尚未就绪。"])
+        }
+        if editor.mode.writing {
+            editor.moveToOffset(editor.textStorage?.length ?? 0)
+        } else {
+            editor.moveToOffset(editor.lines.start(min(9, editor.lines.count - 1)))
+        }
+        editor.scrollRangeToVisible(NSRange(location: 0, length: 0))
+        win.contentView?.layoutSubtreeIfNeeded()
+        win.displayIfNeeded()
+    }
+}

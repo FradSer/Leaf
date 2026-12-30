@@ -1,0 +1,143 @@
+import AppKit
+
+private final class SettingsWindow: NSWindow {
+    override func cancelOperation(_ sender: Any?) { performClose(sender) }
+}
+
+/// AppDelegate creates this window only the first time Settings is invoked.
+@MainActor
+final class SettingsController: NSWindowController {
+    private let mode = NSSegmentedControl(labels: ["跟随系统", "浅色", "深色"], trackingMode: .selectOne,
+                                          target: nil, action: nil)
+    private let light = ThemeColumn(dark: false)
+    private let dark = ThemeColumn(dark: true)
+    private let reset = NSButton(title: "恢复默认设置", target: nil, action: nil)
+
+    init() {
+        let window = SettingsWindow(contentRect: .zero, styleMask: [.titled, .closable],
+                                    backing: .buffered, defer: false)
+        super.init(window: window)
+        window.title = "设置"
+        window.collectionBehavior = [.auxiliary, .fullScreenAuxiliary]
+        window.tabbingMode = .disallowed
+        window.isRestorable = false
+        window.isReleasedWhenClosed = false
+
+        mode.setAccessibilityLabel("外观")
+        for control in [mode, light.picker, dark.picker, reset] {
+            control.target = self
+            control.action = #selector(change(_:))
+        }
+        let header = NSStackView(views: [NSTextField(labelWithString: "外观"), NSView(), mode])
+        let themes = NSStackView(views: [light, dark])
+        themes.spacing = 16
+        themes.distribution = .fillEqually
+        let footer = NSStackView(views: [NSView(), reset])
+        let form = NSStackView(views: [header, themes, footer])
+        form.orientation = .vertical
+        form.alignment = .leading
+        form.spacing = 20
+        form.edgeInsets = NSEdgeInsets(top: 18, left: 22, bottom: 20, right: 22)
+        for row in [header, themes, footer] {
+            row.widthAnchor.constraint(equalToConstant: 474).isActive = true
+        }
+        show(Theme.current)
+        window.contentView = form
+        window.setContentSize(form.fittingSize)
+        window.center()
+        if !DemoSession.enabled { window.setFrameAutosaveName("Leaf.Settings") }
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func change(_ sender: NSControl) {
+        var theme = Theme()
+        if sender !== reset {
+            theme.mode = Theme.Mode(rawValue: mode.selectedSegment) ?? .system
+            theme.light = light.picker.selectedTag()
+            theme.dark = dark.picker.selectedTag()
+        }
+        show(theme)
+        theme.apply()
+    }
+
+    private func show(_ theme: Theme) {
+        mode.selectedSegment = theme.mode.rawValue
+        light.show(theme.light)
+        dark.show(theme.dark)
+        reset.isEnabled = theme != Theme()
+    }
+}
+
+private final class ThemeColumn: NSStackView {
+    let picker = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let preview = NSBox()
+    private let code = NSTextField(labelWithString: "")
+
+    init(dark: Bool) {
+        super.init(frame: .zero)
+        let name = dark ? "深色主题" : "浅色主题"
+        let heading = NSTextField(labelWithString: name)
+        heading.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
+        picker.setAccessibilityLabel(name)
+        let order = Array(Ink.dawn..<Ink.all.count) + Array(0..<Ink.dawn)
+        for index in order where Ink.all[index].isDark == dark {
+            let ink = Ink.all[index]
+            picker.addItem(withTitle: ink.name)
+            guard let item = picker.lastItem else { continue }
+            item.tag = index
+            item.image = ink.swatch
+            #if compiler(>=6.4)
+            if #available(macOS 27, *) { item.preferredImageVisibility = .visible }
+            #endif
+        }
+
+        preview.boxType = .custom
+        preview.titlePosition = .noTitle
+        preview.borderColor = .separatorColor
+        preview.borderWidth = 1
+        preview.cornerRadius = 10
+        preview.contentViewMargins = NSSize(width: 15, height: 15)
+        code.maximumNumberOfLines = 0
+        code.setAccessibilityElement(false)
+        preview.contentView = code
+        orientation = .vertical
+        alignment = .leading
+        spacing = 9
+        [heading, picker, preview].forEach(addArrangedSubview)
+        NSLayoutConstraint.activate([
+            picker.widthAnchor.constraint(equalTo: widthAnchor),
+            preview.widthAnchor.constraint(equalTo: widthAnchor),
+            preview.heightAnchor.constraint(equalToConstant: 99)
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func show(_ index: Int) {
+        picker.selectItem(withTag: index)
+        let ink = Ink.all[index]
+        preview.fillColor = ink.colors[0]
+        let source = "// 深圳湾\nlet tide: Double = 1.42\nlet wind = \"东北\"\nprint(tide, wind)"
+        code.attributedStringValue = ink.codeBlock(source, language: "swift", size: 13)
+    }
+}
+
+private extension Ink {
+    var swatch: NSImage {
+        NSImage(size: NSSize(width: 24, height: 16), flipped: false) { _ in
+            let card = NSBezierPath(roundedRect: NSRect(x: 0.5, y: 0.5, width: 23, height: 15),
+                                    xRadius: 4, yRadius: 4)
+            colors[0].setFill()
+            card.fill()
+            colors[1].withAlphaComponent(0.24).setStroke()
+            card.stroke()
+            for (role, x, y, width) in [(4, 4, 10, 7), (8, 13, 10, 6), (5, 7, 5, 13)] {
+                colors[role].setFill()
+                NSBezierPath(roundedRect: NSRect(x: x, y: y, width: width, height: 2),
+                             xRadius: 1, yRadius: 1).fill()
+            }
+            return true
+        }
+    }
+}
