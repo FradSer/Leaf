@@ -1,5 +1,6 @@
 @testable import Leaf
 import Foundation
+import MapKit
 import Testing
 
 @Test func cancelledMapParsing() async {
@@ -77,4 +78,47 @@ func checkMaps() throws {
         let diagram = try? MapDiagram(invalid, topoJSON: invalid.contains("Topology"))
         try expect(diagram == nil, "Invalid map accepted")
     }
+}
+
+@Test(arguments: [false, true])
+func mapDiagramFitsRouteAndMarkersAcrossDateLine(topo: Bool) throws {
+    let geoJSON = """
+    {"type":"GeometryCollection","geometries":[
+      {"type":"LineString","coordinates":[[179.9,46],[-179.9,46.1]]},
+      {"type":"MultiPoint","coordinates":[[179.9,46],[-179.9,46.1]]}
+    ]}
+    """
+    let topoJSON = """
+    {"type":"Topology","objects":{
+      "route":{"type":"LineString","arcs":[-1]},
+      "ends":{"type":"MultiPoint","coordinates":[[179.9,46],[-179.9,46.1]]}
+    },"arcs":[[[179.9,46],[-179.9,46.1]]]}
+    """
+    let map = try MapDiagram(topo ? topoJSON : geoJSON, topoJSON: topo)
+    var area = MapDiagram.Extent()
+    for feature in map.features {
+        switch feature.geometry {
+        case .point(let coordinate):
+            let p = MKMapPoint(coordinate)
+            area.include(MKMapRect(x: p.x, y: p.y, width: 1, height: 1))
+        case .line(let path):
+            area.include(MKPolyline(coordinates: path, count: path.count).boundingMapRect)
+        default: Issue.record("Unexpected geometry")
+        }
+    }
+    let region = MKCoordinateRegion(area.bounds)
+    #expect(abs(region.span.longitudeDelta - 0.2) < 0.001)
+    #expect(abs(abs(region.center.longitude) - 180) < 0.001)
+    #expect(abs(region.span.latitudeDelta - 0.1) < 0.001)
+}
+
+@Test func mapDiagramFitsMarkersAcrossPrimeMeridian() {
+    var area = MapDiagram.Extent()
+    for longitude in [-0.1, 0.1] {
+        let p = MKMapPoint(CLLocationCoordinate2D(latitude: 51, longitude: longitude))
+        area.include(MKMapRect(x: p.x, y: p.y, width: 1, height: 1))
+    }
+    let region = MKCoordinateRegion(area.bounds)
+    #expect(abs(region.span.longitudeDelta - 0.2) < 0.001)
+    #expect(abs(region.center.longitude) < 0.001)
 }

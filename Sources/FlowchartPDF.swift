@@ -282,6 +282,7 @@ enum FlowchartPDF {
         let nodeFill = colors.accent.withAlpha(0.06)
         let outline = colors.ink.withAlpha(theme.prefersDark ? 0.44 : 0.54)
         // Visible connectors precede node details such as subroutine rails.
+        let curved = layout.nodes.filter { $0.shape == .stadium || $0.shape == .cylinder }
         let visible = layout.edges.lazy.filter { !$0.invisible }
         var edges = visible.makeIterator()
         let hasLabels = visible.contains { $0.label?.isEmpty == false }
@@ -303,8 +304,13 @@ enum FlowchartPDF {
                     line.points = route(edge.points, nodes: layout.nodes)
                     line.stroke.color = colors.secondaryText
                     line.stroke.width = edge.thick ? 2.25 : 1.25
-                    scene.elements[index] = .polyline(line)
                 }
+                if !curved.isEmpty, line.points.count >= 2 {
+                    let last = line.points.count - 1
+                    line.points[0] = attached(line.points[0], to: curved)
+                    line.points[last] = attached(line.points[last], to: curved)
+                }
+                scene.elements[index] = .polyline(line)
                 guard hasLabels else { continue }
                 if edge.label?.isEmpty == false { paths.append(line.points) }
                 for (a, b) in zip(line.points, line.points.dropFirst()) {
@@ -361,6 +367,32 @@ enum FlowchartPDF {
             }
         }
         return nil
+    }
+
+    // MermaidKit puts these ports on the bounding box. Move only the end
+    // of the shaft inward, along its own axis, to the curve actually drawn.
+    private static func attached(_ p: CGPoint, to nodes: [FlowchartLayout.PlacedNode]) -> CGPoint {
+        for node in nodes {
+            let f = node.frame
+            guard f.insetBy(dx: -0.001, dy: -0.001).contains(p) else { continue }
+            let dx = p.x - f.midX, dy = p.y - f.midY
+            let side = abs(abs(dx) - f.width / 2) < 0.001
+            guard side || abs(abs(dy) - f.height / 2) < 0.001 else { continue }
+            let inset: CGFloat
+            if node.shape == .cylinder {
+                guard !side else { continue }
+                // The cylinder caps are quadratic Beziers.
+                let t = 2 * dx / f.width
+                inset = min(f.height * 0.14, 7) * t * t
+            } else {
+                let r = min(f.width, f.height) / 2
+                let d = max(0, r + (side ? abs(dy) - f.height / 2 : abs(dx) - f.width / 2))
+                inset = r - sqrt(max(0, r * r - d * d))
+            }
+            let shift = (side ? dx : dy) > 0 ? -inset : inset
+            return side ? CGPoint(x: p.x + shift, y: p.y) : CGPoint(x: p.x, y: p.y + shift)
+        }
+        return p
     }
 
     /// Project a shallow step back onto the node outline. Keep true elbows,

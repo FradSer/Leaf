@@ -100,3 +100,29 @@ func checkSTL() throws {
         }
     }
 }
+
+@Test @MainActor func stlEditingModelKeepsViewpoint() async throws {
+    guard MTLCreateSystemDefaultDevice() != nil else { return }
+    let (window, editor) = try openEditor("stl", triangle)
+    defer { editor.cancelPreview(); window.close() }
+    editor.toggleDiagrams(nil)
+    let pane = try #require((window.contentView as? NSSplitView)?.arrangedSubviews.last as? DiagramPreview)
+    func current() -> STLView? {
+        pane.subviews.flatMap(\.subviews).compactMap { $0 as? STLView }.first
+    }
+    for _ in 0..<300 where current() == nil { try await Task.sleep(for: .milliseconds(5)) }
+    let view = try #require(current())
+    let actions = try #require(view.accessibilityCustomActions())
+    let rotate = try #require(actions.first { $0.name == "向上旋转" }?.handler)
+    let zoomIn = try #require(actions.first { $0.name == "放大" }?.handler)
+    try #require(rotate() && zoomIn())
+    let orientation = view.orientation.vector, zoom = view.zoom
+    editor.insertText("\n" + triangle, replacementRange: NSRange(location: triangle.utf16.count, length: 0))
+    for _ in 0..<300 where current()?.accessibilityLabel()?.contains("2 个三角面") != true {
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    let updated = try #require(current())
+    try #require(updated.accessibilityLabel()?.contains("2 个三角面") == true)
+    #expect(updated.orientation.vector == orientation)
+    #expect(updated.zoom == zoom)
+}

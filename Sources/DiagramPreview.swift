@@ -22,7 +22,7 @@ final class DiagramPreview: PreviewPane {
     private var index = 0
     private var update: Task<Void, Never>?
     private var rendering: Task<Void, Never>?
-    private var displayed: (kind: DiagramKind, source: String, palette: String)?
+    private var displayed: (kind: DiagramKind, source: String, palette: String, offset: Int)?
     private var sizedBlock: Int?
 
     private static func controls(_ items: [(String, String)]) -> NSSegmentedControl {
@@ -231,6 +231,7 @@ final class DiagramPreview: PreviewPane {
     private func render(_ text: String) {
         guard let editor, blocks.indices.contains(index) else { return }
         let block = blocks[index]
+        let offset = base + block.offset
         guard NSMaxRange(block.body) <= (text as NSString).length else { return }
         title.title = block.kind.title + (blocks.count > 1 ? "  \(index + 1) / \(blocks.count)" : "")
         title.isEnabled = true
@@ -250,10 +251,14 @@ final class DiagramPreview: PreviewPane {
                 // Keep pan, zoom and rotation when the diagram is unchanged.
                 if let displayed, displayed.kind == block.kind,
                    block.kind != .mermaid || displayed.palette == palette.name,
-                   displayed.source == source { return }
+                   displayed.source == source {
+                    self?.displayed?.offset = offset
+                    return
+                }
                 let result = try await RenderedDiagram.make(block.kind, source: source, theme: theme)
                 guard let self, !Task.isCancelled else { return }
-                self.displayed = (block.kind, source, palette.name)
+                let sameBlock = displayed?.offset == offset
+                self.displayed = (block.kind, source, palette.name, offset)
                 switch result {
                 case .vector(let pdf, let scale):
                     guard let page = MermaidPage(data: pdf, scale: scale) else { throw CocoaError(.fileReadCorruptFile) }
@@ -268,20 +273,20 @@ final class DiagramPreview: PreviewPane {
                         percentage.target = view
                         display(view, padding: 16)
                     }
-                    view.maxMagnification = Self.maximumZoom(for: page.frame.size)
                     view.backgroundColor = colors[0]
                     let fromReader = window?.firstResponder === self
                     let previous = view.documentView as? MermaidPage
                     let focused = previous != nil && window?.firstResponder === previous
                     if let previous, displayed?.source == source { page.restoreSelection(from: previous) }
-                    view.show(page, detail: fromReader)
+                    view.show(page, detail: fromReader, sameBlock: sameBlock)
                     if fromReader || focused { window?.makeFirstResponder(page) }
                 case .map(let map):
                     sizePreview()
                     display(map.makeView(reusing: canvas.subviews.first))
                 case .model(let model):
                     sizePreview()
-                    guard let view = model.makeView() else {
+                    let previous = sameBlock ? canvas.subviews.first as? STLView : nil
+                    guard let view = model.makeView(reusing: previous) else {
                         showMessage("无法使用 Metal 显示此 STL 模型。")
                         return
                     }
@@ -423,12 +428,26 @@ private final class VectorDiagram: NSScrollView {
         }
     }
 
-    func show(_ page: MermaidPage, detail: Bool) {
-        let keep = documentView?.frame.size == page.frame.size && !following
-        let origin = contentView.bounds.origin
+    func show(_ page: MermaidPage, detail: Bool, sameBlock: Bool) {
+        let previous = documentView as? MermaidPage
+        let visible = contentView.bounds
+        let zoom = magnification
+        let wasFitted = following
         documentView = page
-        if keep { contentView.scroll(to: origin); return }
+        maxMagnification = DiagramPreview.maximumZoom(for: page.frame.size)
         fit()
+        // Keep the same diagram coordinates at the upper left as a label
+        // changes the page size or the PDF reduction factor.
+        if sameBlock, let previous {
+            if !wasFitted {
+                let ratio = page.scale / previous.scale
+                magnification = min(maxMagnification, max(minMagnification, zoom / ratio))
+                let top = max(0, previous.frame.height - visible.maxY) * ratio
+                contentView.scroll(to: NSPoint(x: max(0, visible.minX) * ratio,
+                                              y: page.frame.height - top - contentView.bounds.height))
+            }
+            return
+        }
         // The full overview of a long graph can be a subpixel line.
         // Start at its upper left with readable labels. Fit stays available.
         if (detail && fitted * page.scale < 1) || (page.scale < 1 && fitted * page.scale < 0.5) {

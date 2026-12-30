@@ -56,6 +56,24 @@ struct MapDiagram: Sendable {
         return points.intersection(ends)
     }
 
+    // A route across the date line can extend into either adjacent copy of
+    // the map. Fit its markers and overlays together in the narrower world.
+    struct Extent {
+        private var standard = MKMapRect.null
+        private var wrapped = MKMapRect.null
+
+        var bounds: MKMapRect {
+            standard.width > MKMapRect.world.midX && wrapped.width < standard.width ? wrapped : standard
+        }
+
+        mutating func include(_ rect: MKMapRect) {
+            guard !rect.isNull else { return }
+            standard = standard.union(rect)
+            let dx = rect.midX < MKMapRect.world.midX ? MKMapRect.world.width : 0
+            wrapped = wrapped.union(rect.offsetBy(dx: dx, dy: 0))
+        }
+    }
+
     private struct MapError: LocalizedError {
         let errorDescription: String?
         init(_ message: String) { errorDescription = message }
@@ -277,7 +295,7 @@ private final class DiagramMap: MKMapView, MKMapViewDelegate {
             removeOverlays(overlays)
             removeAnnotations(annotations)
         }
-        extent = .null
+        var area = MapDiagram.Extent()
         raisedTitles = MapDiagram.raisedTitles(in: features)
         var shapes = [any MKOverlay]()
         var pins = [MKShape]()
@@ -287,7 +305,7 @@ private final class DiagramMap: MKMapView, MKMapViewDelegate {
             case .point(let coordinate):
                 shape = MKPointAnnotation(coordinate: coordinate)
                 let point = MKMapPoint(coordinate)
-                extent = extent.union(MKMapRect(x: point.x, y: point.y, width: 1, height: 1))
+                area.include(MKMapRect(x: point.x, y: point.y, width: 1, height: 1))
             case .line(let path):
                 shape = MKPolyline(coordinates: path, count: path.count)
             case .polygon(let ring, let holes):
@@ -298,7 +316,7 @@ private final class DiagramMap: MKMapView, MKMapViewDelegate {
             shape.subtitle = feature.subtitle
             if let overlay = shape as? MKOverlay {
                 shapes.append(overlay)
-                extent = extent.union(overlay.boundingMapRect)
+                area.include(overlay.boundingMapRect)
             } else {
                 if feature.title.isEmpty {
                     shape.title = String(format: "%.5f, %.5f", shape.coordinate.longitude, shape.coordinate.latitude)
@@ -306,6 +324,7 @@ private final class DiagramMap: MKMapView, MKMapViewDelegate {
                 pins.append(shape)
             }
         }
+        extent = area.bounds
         addOverlays(shapes, level: .aboveLabels)
         addAnnotations(pins)
         needsLayout = true

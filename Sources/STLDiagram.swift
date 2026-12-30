@@ -87,9 +87,10 @@ struct STLDiagram: Sendable {
         renderer = STLRenderer.shared
     }
 
-    @MainActor func makeView() -> NSView? {
+    @MainActor func makeView(reusing previous: STLView? = nil) -> NSView? {
         guard let renderer else { return nil }
-        return STLView(vertices, renderer: renderer)
+        let view = previous ?? STLView(renderer: renderer)
+        return view.load(vertices, renderer: renderer) ? view : nil
     }
 }
 
@@ -133,13 +134,19 @@ final class STLView: MTKView {
     private(set) var zoom: Float = 1
     private var model: (MTLBuffer, STLRenderer)?
 
-    fileprivate convenience init?(_ vertices: [SIMD3<Float>], renderer: STLRenderer) {
+    fileprivate func load(_ vertices: [SIMD3<Float>], renderer: STLRenderer) -> Bool {
         let device = renderer.queue.device
         guard let buffer = vertices.withUnsafeBytes({ raw in
             raw.baseAddress.flatMap { device.makeBuffer(bytes: $0, length: raw.count) }
-        }) else { return nil }
-        self.init(frame: .zero, device: device)
+        }) else { return false }
         model = (buffer, renderer)
+        setAccessibilityLabel("STL 模型，\(vertices.count / 3) 个三角面")
+        needsDisplay = true
+        return true
+    }
+
+    fileprivate convenience init(renderer: STLRenderer) {
+        self.init(frame: .zero, device: renderer.queue.device)
         depthStencilPixelFormat = .depth32Float
         sampleCount = renderer.sampleCount
         isPaused = true
@@ -147,7 +154,6 @@ final class STLView: MTKView {
         focusRingType = .exterior
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
-        setAccessibilityLabel("STL 模型，\(vertices.count / 3) 个三角面")
         setAccessibilityCustomActions(Command.allCases.map { command in
             NSAccessibilityCustomAction(name: command.rawValue) { [weak self] in
                 guard let self else { return false }

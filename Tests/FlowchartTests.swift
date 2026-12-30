@@ -366,3 +366,32 @@ private func layout(_ source: String) throws -> FlowchartLayout {
     #expect(layout.maxX + 8 < node.minX)
     #expect(page.bounds(for: .mediaBox).contains(layout))
 }
+
+@Test(arguments: ["LR", "RL", "TD", "BT"])
+func flowchartCurvedOutlines(direction: String) throws {
+    let horizontal = direction == "LR" || direction == "RL"
+    let start = horizontal ? "A([Source])" : "A[(Source)]"
+    let end = horizontal ? "D([Target])" : "D[(Target)]"
+    let graph = try layout("flowchart \(direction)\n\(start) --> B\nA --> C\nB --> \(end)\nC --> D")
+    let from = try #require(graph.nodes.first { $0.id == "A" }).frame
+    let to = try #require(graph.nodes.first { $0.id == "D" }).frame
+    let scene = FlowchartPDF.scene(graph, theme: .init(prefersDark: false))
+    let lines = scene.elements.compactMap { element -> [CGPoint]? in
+        guard case .polyline(let line) = element else { return nil }
+        return line.points
+    }
+    try #require(lines.count == 4)
+    for i in lines.indices {
+        let frame = i < 2 ? from : to
+        let p = try #require(i < 2 ? lines[i].first : lines[i].last)
+        if horizontal {
+            let r = frame.height / 2
+            let dx = abs(p.x - frame.midX) - (frame.width / 2 - r)
+            #expect(abs(hypot(dx, p.y - frame.midY) - r) < 0.01)
+        } else {
+            let t = (p.x - frame.midX) / (frame.width / 2)
+            let cap = min(frame.height * 0.14, 7)
+            #expect(abs(abs(p.y - frame.midY) + cap * t * t - frame.height / 2) < 0.01)
+        }
+    }
+}
