@@ -231,12 +231,12 @@ private func deepDocument() -> (source: String, previous: Int, last: Int) {
     #expect(counter.count > 0 && counter.count < 5_000)
 }
 
-@Test @MainActor func diagramsFollowUnindexedMarkdownWithoutLosingSourceOffsets() async throws {
+@Test @MainActor func diagramsFollowLargeMarkdownWithoutLosingSourceOffsets() async throws {
     let (source, previous, last) = deepDocument()
     let (window, editor) = try openEditor("md", source)
     defer { editor.cancelPreview(); window.close() }
     let end = source.utf16.count
-    #expect(!editor.lines.available)
+    #expect(editor.lines.isLarge && editor.lines.count > 2_000_000)
     try #require(editor.textContainer?.size.height == .greatestFiniteMagnitude)
     let counter = ParagraphCounter()
     let storage = try #require(editor.textLayoutManager?.textContentManager as? NSTextContentStorage)

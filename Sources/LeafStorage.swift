@@ -2,7 +2,7 @@ import AppKit
 
 // TextKit normally lays out a paragraph as a unit. For minified sources give
 // it bounded layout elements, without adding characters to the text storage.
-final class LeafStorage: NSTextContentStorage {
+final class LeafStorage: NSTextContentStorage, NSTextContentStorageDelegate {
     static let threshold = 16_384
     var segmentsEnabled = true {
         didSet {
@@ -12,10 +12,20 @@ final class LeafStorage: NSTextContentStorage {
         }
     }
     fileprivate var navigatingSource = false
-    private static let step = 512
+    private static let step = 256
+    var wrapsJSON = false
     private let controls = CharacterSet.controlCharacters as NSCharacterSet
     private final class Part: NSTextParagraph {
         var separator: NSTextRange?
+        var colorRange: NSRange?
+        override var attributedString: NSAttributedString {
+            guard let colorRange, let manager = textContentManager as? LeafStorage,
+                  let paint = manager.colorSlice else { return super.attributedString }
+            if let cached = manager.paintCache.object(forKey: self) { return cached }
+            let colored = paint(super.attributedString, colorRange)
+            manager.paintCache.setObject(colored, forKey: self)
+            return colored
+        }
         override var paragraphContentRange: NSTextRange? {
             guard let elementRange, let separator else { return elementRange }
             return NSTextRange(location: elementRange.location, end: separator.location)
@@ -24,19 +34,36 @@ final class LeafStorage: NSTextContentStorage {
             separator ?? elementRange.map { NSTextRange(location: $0.endLocation) }
         }
     }
+    var colorSlice: ((NSAttributedString, NSRange) -> NSAttributedString)?
+    // Layout fragments reference their elements weakly. Evicting an element
+    // can trigger layout from the start. Only cache the expendable color runs.
+    private let paintCache: NSCache<Part, NSAttributedString> = {
+        let cache = NSCache<Part, NSAttributedString>()
+        cache.countLimit = 96
+        return cache
+    }()
+    private final class PaintedParagraph: NSTextParagraph {}
+    static func isColored(_ element: NSTextElement?) -> Bool {
+        element is PaintedParagraph || (element as? Part)?.colorRange != nil
+    }
+
+    func textContentStorage(_ content: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
+        guard layoutLines == nil, let storage = content.textStorage, storage.length > LineMap.largeSize,
+              range.length > 0, range.length <= 2048, let colorSlice else { return nil }
+        return PaintedParagraph(attributedString: colorSlice(storage.attributedSubstring(from: range), range))
+    }
+
     private final class Group {
         let start: Int
-        var parts = [Int: NSTextParagraph]()
+        var parts = [Int: Part]()
         init(_ start: Int) { self.start = start }
     }
     private let cache = NSMapTable<NSTextElement, Group>(
         keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
 
-    // For long lines, get boundaries from the editor's index or ask
-    // NSString for the paragraph under the viewport if indexing is off.
+    // A paragraph may span thousands of layout elements. Resolve both ends
+    // from the editor's index without copying or walking the entire line.
     var layoutLines: LineMap?
-    private typealias Paragraph = (span: NSRange, contentEnd: Int)
-    private var largeParagraph: Paragraph?
     private var indexedGroups = [Int: Group]()
 
     var viewportStart: Int {
@@ -46,24 +73,6 @@ final class LeafStorage: NSTextContentStorage {
 
     override func processEditing(for storage: NSTextStorage, edited mask: NSTextStorageEditActions,
         range: NSRange, changeInLength delta: Int, invalidatedRange: NSRange) {
-        // Reuse a long line after typing or deleting within its content.
-        // Crossing a terminator invalidates both CRLF and ordinary boundaries.
-        if mask.contains(.editedCharacters), let cached = largeParagraph {
-            if range.location != NSNotFound, range.location >= cached.span.location,
-               NSMaxRange(range) - delta <= cached.contentEnd,
-               cached.span.length + delta > Self.threshold, range.length <= Self.threshold,
-               NSMaxRange(range) <= storage.length,
-               storage.mutableString.rangeOfCharacter(from: .newlines, options: [], range: range).location == NSNotFound {
-                largeParagraph?.span.length += delta
-                largeParagraph?.contentEnd += delta
-            } else if range.location != NSNotFound, NSMaxRange(range) - delta < cached.span.location - 1 {
-                // An edit before the preceding separator only moves this line.
-                largeParagraph?.span.location += delta
-                largeParagraph?.contentEnd += delta
-            } else if range.location == NSNotFound || range.location <= NSMaxRange(cached.span) {
-                largeParagraph = nil
-            }
-        }
         // Slice offsets can move from the edited line onwards. Keep earlier
         // elements and their geometry together. Include the preceding code
         // unit because an edit may form or split a CRLF pair.
@@ -89,23 +98,26 @@ final class LeafStorage: NSTextContentStorage {
                              changeInLength: delta, invalidatedRange: invalid)
     }
 
-    private func paragraph(at index: Int, text: NSString, lines: LineMap) -> Paragraph {
-        if lines.available {
-            let n = lines.line(at: index), start = lines.start(n)
-            guard n < lines.ends.count else {
-                return (NSRange(location: start, length: text.length - start), text.length)
+    private func paragraph(at index: Int, text: NSString, lines: LineMap) -> (span: NSRange, contentEnd: Int) {
+        let n = lines.line(at: index), start = lines.start(n), last = lines.end(n)
+        if last == lines.length { return (NSRange(location: start, length: last - start), last) }
+        let crlf = last > start && text.character(at: last) == 10 && text.character(at: last - 1) == 13
+        return (NSRange(location: start, length: last + 1 - start), crlf ? last - 1 : last)
+    }
+
+    // Prefer object and array boundaries to cutting a key in half. Keep the
+    // search short and deterministic in both enumeration directions.
+    private func jsonBreak(before index: Int, in text: NSString) -> Int {
+        withUnsafeTemporaryAllocation(of: UInt16.self, capacity: 64) { s in
+            text.getCharacters(s.baseAddress!, range: NSRange(location: index - s.count, length: s.count))
+            var comma: Int?
+            for i in stride(from: s.count - 1, through: 1, by: -1) where s[i] == 44 {
+                let offset = index - s.count + i + 1
+                if s[i - 1] == 125 || s[i - 1] == 93 { return offset }
+                if comma == nil { comma = offset }
             }
-            let last = lines.ends[n]
-            let crlf = last > start && text.character(at: last) == 10 && text.character(at: last - 1) == 13
-            return (NSRange(location: start, length: last + 1 - start), crlf ? last - 1 : last)
+            return comma ?? index
         }
-        if let saved = (textStorage as? PagedStorage)?.longLine(at: index) { return saved }
-        if let cached = largeParagraph, NSLocationInRange(index, cached.span) { return cached }
-        var start = 0, end = 0, contentEnd = 0
-        text.getLineStart(&start, end: &end, contentsEnd: &contentEnd, for: NSRange(location: index, length: 1))
-        let line = (NSRange(location: start, length: end - start), contentEnd)
-        if line.0.length > Self.threshold { largeParagraph = line }
-        return line
     }
 
     override func enumerateTextElements(from anchor: (any NSTextLocation)?,
@@ -126,8 +138,10 @@ final class LeafStorage: NSTextContentStorage {
             func boundary(_ n: Int) -> Int {
                 if n <= 0 { return 0 }
                 if n > last { return length }
+                if let range = group.parts[n]?.colorRange { return range.location - base }
                 // A single cluster can span many slices. Scan it only once.
-                let index = base + n * Self.step
+                let raw = base + n * Self.step
+                let index = wrapsJSON ? jsonBreak(before: raw, in: storage.mutableString) : raw
                 if !NSLocationInRange(index, cluster) {
                     let s = storage.mutableString
                     cluster = s.rangeOfComposedCharacterSequence(at: index)
@@ -153,7 +167,7 @@ final class LeafStorage: NSTextContentStorage {
                 let (lo, hi) = reverse ? (next, edge) : (edge, next)
                 edge = next
                 if hi > lo {
-                    let part: NSTextParagraph
+                    let part: Part
                     if let existing = group.parts[n] {
                         part = existing
                     } else {
@@ -161,6 +175,9 @@ final class LeafStorage: NSTextContentStorage {
                             ? delegate?.textContentStorage?(self, textParagraphWith: NSRange(location: base, length: length)) : nil
                         let portion = styled?.attributedString ?? text.attributedSubstring(from: NSRange(location: baseOffset + lo, length: hi - lo))
                         let slice = Part(attributedString: portion)
+                        if length > Self.threshold, colorSlice != nil {
+                            slice.colorRange = NSRange(location: base + lo, length: hi - lo)
+                        }
                         if hi == length { slice.separator = separator }
                         guard let from = self.location(origin, offsetBy: base + lo),
                               let to = self.location(origin, offsetBy: base + hi) else { return false }

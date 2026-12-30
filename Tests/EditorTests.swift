@@ -56,6 +56,75 @@ import Testing
     }
 }
 
+@Test @MainActor func horizontalScrollTintsTheRevealedPartOfWideLines() throws {
+    let text = String(repeating: "let point = 123; ", count: 780)
+    let (window, editor) = try openEditor("swift", text)
+    defer { window.close() }
+    let layout = try #require(editor.textLayoutManager)
+    try #require(!editor.wraps && editor.lines.length > 8192)
+    let last = (text as NSString).range(of: "123", options: .backwards).location
+    for (offset, role) in [(0, 4), (last, 6), (0, 4)] {
+        editor.moveToOffset(offset)
+        window.contentView?.layoutSubtreeIfNeeded()
+        layout.textViewportLayoutController.layoutViewport()
+        editor.layoutSubtreeIfNeeded()
+        #expect(foreground(layout, at: offset) == editor.ink.colors[role])
+    }
+}
+
+@Test @MainActor func wrappedJSONUsesDisplayColorsWithoutEditingSource() throws {
+    let row = #"{"coast":"海岸","ready":true,"tide":4.2}"#
+    let text = "[" + String(repeating: row + ",", count: 1024) + row + "]"
+    let (window, editor) = try openEditor("json", text)
+    defer { window.close() }
+    let layout = try #require(editor.textLayoutManager)
+    let content = try #require(layout.textContentManager)
+    let storage = try #require(editor.textStorage)
+    let saved = NSAttributedString(attributedString: storage)
+    let container = try #require(editor.textContainer)
+    let ruler = try #require(editor.enclosingScrollView?.verticalRulerView)
+    func columnWidth() -> CGFloat { container.size.width + 2 * editor.textContainerInset.width }
+    let originalWidth = columnWidth()
+    editor.toggleNumbers(nil)
+    #expect(abs(columnWidth() - originalWidth - ruler.ruleThickness) <= 1)
+    editor.toggleNumbers(nil)
+    #expect(abs(columnWidth() - originalWidth) <= 1)
+    let middle = (1 + row.utf16.count) * 512 + 1
+    editor.moveToOffset(middle)
+    for palette in [Ink.dusk, Ink.dawn] {
+        editor.setPreviewTheme(palette)
+        window.contentView?.layoutSubtreeIfNeeded()
+        layout.textViewportLayoutController.layoutViewport()
+        for (word, role) in [("coast", 3), ("海岸", 5), ("true", 4), ("4.2", 6)] {
+            let offset = middle + (row as NSString).range(of: word).location
+            let location = try #require(content.location(content.documentRange.location, offsetBy: offset))
+            var paragraph: NSTextParagraph?
+            _ = content.enumerateTextElements(from: location) { paragraph = $0 as? NSTextParagraph; return false }
+            let element = try #require(paragraph)
+            let range = try #require(element.elementRange)
+            let i = content.offset(from: range.location, to: location)
+            let color = element.attributedString.attribute(.foregroundColor, at: i, effectiveRange: nil) as? NSColor
+            #expect(color == Ink.all[palette].colors[role])
+            #expect(element.attributedString.length <= 322)
+        }
+    }
+    let unchanged = storage.isEqual(to: saved)
+    #expect(unchanged && editor.selectedRange().location == middle)
+}
+
+@Test @MainActor func JSONColorAfterUnicodeBreaks() throws {
+    let s = "[\"a\u{2028}true\u{2029}null\u{85}42\",false]"
+    let (window, editor) = try openEditor("json", s)
+    defer { window.close() }
+    window.contentView?.layoutSubtreeIfNeeded()
+    let layout = try #require(editor.textLayoutManager)
+    layout.textViewportLayoutController.layoutViewport()
+    for (token, role) in [("true", 5), ("null", 5), ("42", 5), ("false", 4)] {
+        let offset = (s as NSString).range(of: token).location
+        #expect(foreground(layout, at: offset) == editor.ink.colors[role])
+    }
+}
+
 @Test @MainActor func previewRepaintsExistingText() async throws {
     let text = "# 路线\n\n~~~mermaid\nflowchart TD\n  A --> B\n~~~\n"
         + String(repeating: "海岸线\n", count: 55) + "~~~mermaid\nsequenceDiagram\nA->>B: Hi\n~~~\n"
@@ -236,13 +305,13 @@ private final class LayoutCounter: NSObject, NSTextLayoutManagerDelegate {
     #expect(peak < 256)
 }
 
-@Test(arguments: [true, false]) @MainActor func tailEditingKeepsTheNewLineVisible(indexed: Bool) throws {
-    let prefix = indexed ? String(repeating: "天光、潮汐、候鸟与桥下的倒影 🌅 ", count: 390_000)
-                         : String(repeating: "x", count: LineMap.limit)
+@Test(arguments: [true, false]) @MainActor func tailEditingKeepsTheNewLineVisible(unicode: Bool) throws {
+    let prefix = unicode ? String(repeating: "天光、潮汐、候鸟与桥下的倒影 🌅 ", count: 390_000)
+                         : String(repeating: "x", count: LineMap.largeSize)
     let source = "[\"" + prefix + "\",\n" + String(repeating: "{\"ok\":true},\n", count: 5_000) + "0]\n"
     let (window, editor) = try openEditor("json", source)
     defer { window.close() }
-    #expect(editor.lines.available == indexed)
+    #expect(editor.lines.count == 5_003)
     let layout = try #require(editor.textLayoutManager)
     let content = try #require(layout.textContentManager)
     let counter = LayoutCounter()
@@ -263,9 +332,9 @@ private final class LayoutCounter: NSObject, NSTextLayoutManagerDelegate {
     #expect(editor.textStorage?.mutableString.substring(from: source.utf16.count) == "文a")
 }
 
-@Test(arguments: [true, false]) @MainActor func undoInSlicedParagraphKeepsViewport(indexed: Bool) throws {
-    let prefix = indexed ? String(repeating: "落日 🌅 ", count: 1_200_000)
-                         : String(repeating: "x", count: LineMap.limit)
+@Test(arguments: [true, false]) @MainActor func undoInSlicedParagraphKeepsViewport(unicode: Bool) throws {
+    let prefix = unicode ? String(repeating: "落日 🌅 ", count: 1_200_000)
+                         : String(repeating: "x", count: LineMap.largeSize)
     let source = "[\"" + prefix + "\",\r\n" + String(repeating: "{\"ok\":true},\n", count: 5_000) + "0]\n"
     let (window, editor) = try openEditor("json", source)
     defer { window.close() }
@@ -360,20 +429,20 @@ private final class LayoutCounter: NSObject, NSTextLayoutManagerDelegate {
     }
 }
 
-@Test @MainActor func replaceLargeDocumentAndIndentWithoutIndex() throws {
+@Test @MainActor func replaceLargeDocumentAndIndentUsingIndex() throws {
     let (window, editor) = try openEditor("swift", "let a = 1\n")
     defer { window.close() }
     let layout = try #require(editor.textLayoutManager)
     let row = "\t  let number = 42\r\n"
     let font = try #require(editor.font)
-    let text = String(repeating: row, count: LineMap.limit / row.utf8.count + 1)
+    let text = String(repeating: row, count: LineMap.largeSize / row.utf8.count + 1)
     let source = try Source(Data(text.utf8))
     #expect(source.usePages)
     editor.replaceContents(with: source)
     // Avoid rendering a multi-megabyte attributed string in failure diagnostics.
     let paged = editor.textStorage is PagedStorage
     #expect(paged)
-    #expect(!editor.lines.available)
+    #expect(editor.lines.count == text.utf16.count / row.utf16.count + 1)
     let offset = text.utf16.count - 2
     editor.setSelectedRange(NSRange(location: offset, length: 0))
     editor.insertNewline(nil)
@@ -395,13 +464,13 @@ private final class LayoutCounter: NSObject, NSTextLayoutManagerDelegate {
     #expect(editor.textStorage?.attribute(.font, at: 2, effectiveRange: nil) as? NSFont == font)
 }
 
-@Test @MainActor func unindexedParagraphAfterSplices() throws {
-    let head = String(repeating: "x", count: LineMap.limit + 49)
+@Test @MainActor func largeParagraphAfterSplices() throws {
+    let head = String(repeating: "x", count: LineMap.largeSize + 49)
     let (window, editor) = try openEditor("json", head + "\r\nnext\n")
     defer { window.close() }
     let layout = try #require(editor.textLayoutManager)
     let storage = try #require(layout.textContentManager as? LeafStorage)
-    #expect(!editor.lines.available)
+    #expect(editor.lines.count == 3)
     func part(at offset: Int, endsWith: String) throws {
         let origin = storage.documentRange.location
         let anchor = try #require(storage.location(origin, offsetBy: offset))
@@ -516,12 +585,12 @@ private final class LayoutCounter: NSObject, NSTextLayoutManagerDelegate {
     #expect(code.wraps)
 }
 
-@Test @MainActor func pastedLineSpansUnindexedDocument() throws {
+@Test @MainActor func pastedLineSpansLargeDocument() throws {
     let row = String(repeating: "x", count: 8500)
     let long = String(repeating: "let x = 10\n", count: 1_530_000) + row + "\r\n" + row
     let (window, editor) = try openEditor("swift", long)
     defer { window.close() }
-    try #require(!editor.lines.available && !editor.wraps)
+    try #require(editor.lines.count == 1_530_002 && !editor.wraps)
     let position = editor.lines.length - row.utf16.count - 2
     editor.moveToOffset(position)
     editor.insertText("", replacementRange: NSRange(location: position, length: 2))

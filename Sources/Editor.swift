@@ -46,6 +46,7 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
     private let paragraphs = MarkdownParagraphs()
     private var lexer: Lexer?
     private var hasLongLines = false
+    private var initialText: NSString?
     private var manuallyUnwrapped = false
     private var zoomDelta: CGFloat = 0
     private(set) var readingDelta: CGFloat = 0
@@ -99,11 +100,17 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         scroll.contentView.postsBoundsChangedNotifications = true
         scroll.contentView.postsFrameChangedNotifications = true
         tools.install(self, window: window, root: root)
+        documentStorage.colorSlice = { [weak self] text, range in
+            self?.colorSlice(text, range) ?? text
+        }
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(viewChanged(_:)), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         center.addObserver(self, selector: #selector(resized(_:)), name: NSView.frameDidChangeNotification, object: scroll.contentView)
         center.addObserver(self, selector: #selector(themeChanged(_:)), name: .leafTheme, object: nil)
         center.addObserver(self, selector: #selector(selectionChanged(_:)), name: NSTextView.didChangeSelectionNotification, object: self)
+        for name: Notification.Name in [.NSUndoManagerWillUndoChange, .NSUndoManagerWillRedoChange] {
+            center.addObserver(self, selector: #selector(willReplayEdits(_:)), name: name, object: nil)
+        }
         observeStorage()
         textLayoutManager?.renderingAttributesValidator = { [weak self] layout, fragment in
             self?.tint(layout, fragment: fragment)
@@ -121,6 +128,14 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
             name: NSTextStorage.willProcessEditingNotification, object: textStorage)
     }
 
+    // Asking TextKit for hit testing while the storage is editing can force
+    // it to enumerate a half-updated paragraph. Measure before undo begins.
+    private var historyAnchor: (index: Int, inset: CGFloat?)?
+    @objc private func willReplayEdits(_ note: Notification) {
+        guard hasLongLines, wraps, let manager = note.object as? UndoManager, manager === undoManager else { return }
+        historyAnchor = visibleAnchor
+    }
+
     @objc private func storageChanged(_ note: Notification) {
         guard let store = note.object as? NSTextStorage, store.editedMask.contains(.editedCharacters) else { return }
         diagramAnchor = nil
@@ -129,35 +144,29 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         let delta = store.changeInLength
         if hasLongLines, wraps, let undoManager, undoManager.isUndoing || undoManager.isRedoing,
            store.editedRange.location != NSNotFound, NSMaxRange(store.editedRange) - delta < documentStorage.viewportStart {
-            if undoAnchor == nil, let anchor = reflowAnchor {
-                if anchor.location == selectedRange().location {
-                    undoAnchor = (anchor.location, nil)
-                } else {
-                    // Repeatedly centering the first visible slice would drift
-                    // up a screen on every pair of undo and redo operations.
-                    let rect = visibleRect
-                    let index = characterIndexForInsertion(at: NSPoint(x: rect.midX, y: rect.midY))
-                    if index != NSNotFound { undoAnchor = (index, rect.height / 2) }
-                }
-            }
-            undoAnchor?.index += delta
+            if layoutAnchor == nil { layoutAnchor = historyAnchor }
+            layoutAnchor?.index += delta
         } else {
-            undoAnchor = nil
+            layoutAnchor = nil
         }
-        let wasAvailable = lines.available
+        let wasLarge = lines.isLarge
         let previousCount = lines.count
         documentStorage.layoutLines = nil
-        lines.edit(store.mutableString, range: store.editedRange, delta: delta)
-        if hasLongLines || lines.available && lines.count == 1 {
+        let source = initialText?.length == store.length ? initialText : nil
+        lines.edit(source ?? store.mutableString, range: store.editedRange, delta: delta)
+        if previousCount != lines.count, lexer != nil {
+            pendingSplit = store.editedRange
+        }
+        if hasLongLines || lines.count == 1 {
             documentStorage.layoutLines = lines
         }
         tools.preview?.refresh(afterEdit: true)
         tools.markdown?.refresh(delay: store.length < 4_096 ? 60 : 110, follow: true)
-        if lines.available != wasAvailable ||
+        if lines.isLarge != wasLarge ||
             (showsNumbers && lines.count != previousCount && String(lines.count).count != String(previousCount).count) {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
-                self.isIncrementalSearchingEnabled = self.lines.available
+                self.isIncrementalSearchingEnabled = !self.lines.isLarge
                 self.syncLineNumbers()
             }
         }
@@ -176,12 +185,17 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         hasLongLines = source.hasLongLines
         if hasLongLines && !wraps { wrap(true) }
         (textStorage as? PagedStorage)?.useLargePages = hasLongLines
+        // Read contiguous ASCII during the initial replacement. Expanding
+        // separate NSString pages back to UTF-16 is slower on a large log.
+        if source.usePages && source.isASCII { initialText = source.text as NSString }
         string = source.text
+        initialText = nil
+        pendingSplit = nil
         if let store = textStorage, lines.length != store.length {
             lines = LineMap()
             lines.edit(store.mutableString, range: NSRange(location: 0, length: store.length), delta: store.length)
         }
-        isIncrementalSearchingEnabled = lines.available
+        isIncrementalSearchingEnabled = !lines.isLarge
         setSelectedRange(NSRange(location: 0, length: 0))
         updatePosition()
         syncLineNumbers()
@@ -203,9 +217,7 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
             ruler?.needsDisplay = true
         }
         let location = "\(n + 1) : \(i - lines.start(n) + 1)"
-        let label = lines.available ? location : encoding
-        let tip = "\(encoding) · \(ending)\n" + (lines.available ? "行号与 UTF-16 列号，点按跳转" : "大文件已暂停行号索引")
-        tools.updatePosition(label, help: tip, available: lines.available)
+        tools.updatePosition(location, help: "\(encoding) · \(ending)\n行号与 UTF-16 列号，点按跳转")
     }
     @objc private func themeChanged(_ note: Notification) {
         // Initial capture palettes give way to the user's first explicit choice.
@@ -213,27 +225,42 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         else { applyInk() }
     }
     private var painted: NSRange?
+    private var pendingSplit: NSRange?
+    private var wideViewport: NSRect?
     private var diagramAnchor: (range: NSRange, y: CGFloat)?
-    private var undoAnchor: (index: Int, inset: CGFloat?)?
+    private var layoutAnchor: (index: Int, inset: CGFloat?)?
+
+    private var visibleAnchor: (index: Int, inset: CGFloat?)? {
+        guard let anchor = reflowAnchor else { return nil }
+        let rect = visibleRect
+        if anchor.location == selectedRange().location {
+            return (anchor.location, lineY(at: anchor.location).map { $0 - rect.minY })
+        }
+        // Centering the first visible slice would drift up a screen every time.
+        let index = characterIndexForInsertion(at: NSPoint(x: rect.midX, y: rect.midY))
+        return index == NSNotFound ? nil : (index, rect.height / 2)
+    }
 
     override func layout() {
         // Rebuild the height estimate before revealing the anchor. Starting at
         // the old Y offset can force a walk through every slice of a long line.
-        if let anchor = undoAnchor {
-            undoAnchor = nil
+        if let anchor = layoutAnchor {
+            layoutAnchor = nil
             if (0...lines.length).contains(anchor.index) {
-                scroll(.zero)
+                scrollToLeadingEdge(at: 0)
                 textLayoutManager?.textViewportLayoutController.layoutViewport()
                 place(anchor.index, inset: anchor.inset)
+                if wraps { scrollToLeadingEdge(at: visibleRect.minY) }
             }
         }
         super.layout()
         // The clip view can scroll before TextKit installs the new viewport.
-        if painted != nil { paintViewport() }
+        if painted != nil || wideViewport != nil { paintViewport() }
     }
 
     @objc private func viewChanged(_ note: Notification) {
         ruler?.needsDisplay = true
+        if wideViewport != nil { needsLayout = true }
     }
     @objc private func resized(_ note: Notification) {
         guard ready else { return }
@@ -304,8 +331,8 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         guard Mode.all.indices.contains(index) else { return }
         paragraphs.reset()
         mode = Mode.all[index]
-        (textLayoutManager?.textContentManager as? NSTextContentStorage)?.delegate =
-            mode.style == "md" ? paragraphs : nil
+        documentStorage.wrapsJSON = mode.style == "json"
+        documentStorage.delegate = mode.style == "md" ? paragraphs : (mode.writing ? nil : documentStorage)
         tools.setMode(index)
         lexer = Lexer(mode)
         manuallyUnwrapped = false
@@ -387,7 +414,7 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
     @objc func toggleReading(_ sender: Any?) { tools.toggleMarkdown(split: false) }
     @objc func toggleDiagrams(_ sender: Any?) { tools.togglePreview() }
     func openDiagram(at offset: Int) { tools.togglePreview(at: offset) }
-    private var canJumpToLine: Bool { lines.available && tools.markdown?.split != false }
+    private var canJumpToLine: Bool { tools.markdown?.split != false }
     func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
         item.action != #selector(jumpToLine(_:)) || canJumpToLine
     }
@@ -407,8 +434,8 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
             menuItem.state = wraps ? .on : .off
             return true
         case #selector(toggleNumbers(_:)):
-            menuItem.state = showsNumbers && lines.available ? .on : .off
-            return lines.available
+            menuItem.state = showsNumbers ? .on : .off
+            return true
         case #selector(jumpToLine(_:)): return canJumpToLine
         case #selector(markup(_:)): return isEditable && mode.style == "md" && !hasMarkedText()
         default: return super.validateMenuItem(menuItem)
@@ -445,16 +472,9 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         guard 3 * (lines.length - range.length) + bytes.count > limit,
               let text = textStorage?.mutableString else { return false }
         let end = NSMaxRange(range)
-        var left = 0, right = 0
-        if lines.available {
-            left = lines.start(lines.line(at: range.location))
-            let row = lines.line(at: end)
-            right = row < lines.ends.count ? lines.ends[row] : lines.length
-            if right > end, right < lines.length, text.character(at: right - 1) == 13 { right -= 1 }
-        } else {
-            text.getLineStart(&left, end: nil, contentsEnd: nil, for: NSRange(location: range.location, length: 0))
-            text.getLineStart(nil, end: nil, contentsEnd: &right, for: NSRange(location: end, length: 0))
-        }
+        let left = lines.start(lines.line(at: range.location))
+        var right = lines.end(lines.line(at: end))
+        if right > end, right < lines.length, text.character(at: right - 1) == 13 { right -= 1 }
         guard (range.location - left + right - end) * 3 + bytes.count > limit else { return false }
         func byteCount(_ start: Int, _ stop: Int) -> Int {
             guard stop > start else { return 0 }
@@ -473,9 +493,9 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         scroll.hasHorizontalScroller = !flag
         isHorizontallyResizable = !flag
         autoresizingMask = flag ? [.width] : []
-        // AppKit can track wrapped code. Prose needs its variable reading
-        // inset subtracted by fitPage even when the view width stays fixed.
-        container.widthTracksTextView = flag && !mode.writing
+        // The clip view includes the ruler in its width. Size the container
+        // explicitly so wrapped lines always end before the window edge.
+        container.widthTracksTextView = false
         fitPage()
         documentStorage.segmentsEnabled = flag
         if flag { scrollToLeadingEdge(at: scroll.contentView.bounds.minY) }
@@ -490,7 +510,8 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
     }
     private func fitPage() {
         guard let scroll = enclosingScrollView, let container = textContainer else { return }
-        let size = scroll.contentSize
+        var size = scroll.contentSize
+        if wraps && scroll.rulersVisible { size.width -= ruler?.ruleThickness ?? 0 }
         guard size.width > 0 else { return }
         let measure = min(820, max(520, (font?.pointSize ?? 18) * 36))
         let proseInset = max(24, (size.width - measure) / 2)
@@ -513,7 +534,7 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
 
     private func syncLineNumbers() {
         guard let scroll = enclosingScrollView else { return }
-        let visible = showsNumbers && lines.available
+        let visible = showsNumbers
         if visible {
             if ruler == nil {
                 let numbers = LineNumbers(scrollView: scroll, orientation: .verticalRuler)
@@ -535,6 +556,7 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
 
     func moveToOffset(_ offset: Int, alignTop: Bool = false) {
         guard offset >= 0, offset <= (textStorage?.length ?? 0) else { return }
+        layoutAnchor = nil
         let target = NSRange(location: offset, length: 0)
         window?.makeFirstResponder(self)
         setSelectedRange(target)
@@ -544,8 +566,15 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
 
     func revealSelection() {
         let target = selectedRange()
+        if target.location == 0, target.length == 0 {
+            // A theme change can invalidate the old height estimate. Returning
+            // to the beginning needs no layout search through that estimate.
+            scrollToLeadingEdge(at: 0)
+            needsLayout = true
+            return
+        }
         scrollRangeToVisible(target)
-        if !wraps, target.length == 0, lines.available, lines.start(lines.line(at: target.location)) == target.location {
+        if !wraps, target.length == 0, lines.start(lines.line(at: target.location)) == target.location {
             scrollToLeadingEdge(at: visibleRect.minY)
         }
     }
@@ -581,7 +610,7 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         guard let window, canJumpToLine else { NSSound.beep(); return }
         window.askForPosition("前往行", label: "行号", current: lines.line(at: selectedRange().location) + 1,
                               maximum: lines.count) { [weak self] number in
-            guard let self, lines.available, number <= lines.count else { return }
+            guard let self, number <= lines.count else { return }
             moveToOffset(lines.start(number - 1))
         }
     }
@@ -592,8 +621,7 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         let selection = selectedRange()
         var insertion = lineBreak
         if !mode.writing, mode.style != "log", mode.style != "data" {
-            let start = lines.available ? lines.start(lines.line(at: selection.location)) :
-                text.lineRange(for: NSRange(location: selection.location, length: 0)).location
+            let start = lines.start(lines.line(at: selection.location))
             var end = start
             while end < selection.location, end - start < 256 {
                 let character = text.character(at: end)
@@ -668,6 +696,23 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
     }
     override func didChangeText() {
         super.didChangeText()
+        // When splitting or joining rows, TextKit can shift an existing run
+        // after validating it. Revalidate the two new edges after the edit.
+        if let range = pendingSplit, !hasMarkedText(), let lm = textLayoutManager,
+           let content = lm.textContentManager {
+            pendingSplit = nil
+            if hasLongLines, wraps, selectedRange().location == NSMaxRange(range),
+               lines.lineLength(at: NSMaxRange(range)) > LeafStorage.threshold {
+                layoutAnchor = (selectedRange().location, visibleRect.height / 2)
+                needsLayout = true
+            }
+            for offset in [max(0, range.location - 1), NSMaxRange(range)] where offset < lines.length {
+                if wraps && lines.lineLength(at: offset) > LeafStorage.threshold { continue }
+                guard let location = content.location(content.documentRange.location, offsetBy: offset),
+                      let fragment = lm.textLayoutFragment(for: location) else { continue }
+                tint(lm, fragment: fragment)
+            }
+        }
         updatePosition()
         if let deferredInk { applyInk(deferredInk) }
     }
@@ -688,7 +733,14 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
                 textStorage.edited(.editedAttributes, range: NSRange(location: start, length: count), changeInLength: 0)
             }
         }
-        lm.setRenderingAttributes([.foregroundColor: ink.colors[1]], for: content.documentRange)
+        if (hasLongLines && wraps) || (lines.isLarge && !mode.writing), let textStorage {
+            layoutAnchor = visibleAnchor
+            lm.setRenderingAttributes([:], for: content.documentRange)
+            textStorage.edited(.editedAttributes, range: NSRange(location: 0, length: textStorage.length), changeInLength: 0)
+            needsLayout = true
+        } else {
+            lm.setRenderingAttributes([.foregroundColor: ink.colors[1]], for: content.documentRange)
+        }
         paintViewport()
         needsDisplay = true
     }
@@ -696,13 +748,15 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
     // TextKit can reuse layers prepared outside the visible area without
     // re-running its validator. Limit repainting to newly revealed rows.
     private func paintViewport() {
-        guard lexer != nil, lines.available, !hasMarkedText(), let lm = textLayoutManager,
+        guard lexer != nil, !hasMarkedText(), let lm = textLayoutManager,
               let content = lm.textContentManager, let viewport = lm.textViewportLayoutController.viewportRange else { return }
         let start = content.offset(from: content.documentRange.location, to: viewport.location)
         let count = content.offset(from: viewport.location, to: viewport.endLocation)
         let current = NSRange(location: start, length: count)
-        guard start >= 0, count > 0, NSMaxRange(current) <= lines.length, current != painted else { return }
-        let previous = painted
+        let shifted = wideViewport.map { $0 != visibleRect } ?? false
+        guard start >= 0, count > 0, NSMaxRange(current) <= lines.length, current != painted || shifted else { return }
+        let previous = shifted ? nil : painted
+        if shifted { wideViewport = nil }
         painted = current
         _ = lm.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
             let range = fragment.rangeInElement
@@ -715,26 +769,78 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         }
     }
 
+    // TextKit checks temporary attributes through the entire logical line on
+    // selection changes. Keep dense runs in the short presentation copy only.
+    private func colorSlice(_ text: NSAttributedString, _ range: NSRange) -> NSAttributedString {
+        let palette = ink.colors
+        let copy = NSMutableAttributedString(attributedString: text)
+        copy.beginEditing()
+        copy.addAttribute(.foregroundColor, value: palette[1], range: NSRange(location: 0, length: text.length))
+        if let lexer, let source = textStorage?.mutableString, NSMaxRange(range) <= lines.length {
+            let kind = mode.style == "md" ? tools.preview?.kind(at: range.location) : nil
+            let hits = hasLongLines || mode.style == "json"
+                ? lexer.scanWindow(in: source, lines: lines, range: range, diagram: kind)
+                : lexer.scan(text.string, diagram: kind)
+            for hit in hits {
+                copy.addAttribute(.foregroundColor, value: palette[hit.role], range: hit.range)
+            }
+        }
+        copy.endEditing()
+        return copy
+    }
+
     private func tint(_ layout: NSTextLayoutManager, fragment: NSTextLayoutFragment) {
-        guard !hasMarkedText() else { return }
+        guard !hasMarkedText(), !LeafStorage.isColored(fragment.textElement) else { return }
         layout.setRenderingAttributes([.foregroundColor: ink.colors[1]], for: fragment.rangeInElement)
         guard let lexer, let paragraph = fragment.textElement as? NSTextParagraph,
-              let range = paragraph.elementRange, let content = layout.textContentManager,
-              paragraph.attributedString.length <= Lexer.lineLimit else { return }
+              let range = paragraph.elementRange, let content = layout.textContentManager else { return }
         let start = content.offset(from: content.documentRange.location, to: range.location)
-        guard start >= 0, start <= lines.length, lines.lineLength(at: start) <= Lexer.lineLimit else { return }
-        let text = paragraph.attributedString.string
+        let length = paragraph.attributedString.length
+        guard start >= 0, length > 0, length <= lines.length - start else { return }
         let palette = ink.colors
         let kind = mode.style == "md" ? tools.preview?.kind(at: start) : nil
-        let hits = lexer.scan(text, diagram: kind)
+        var local = NSRange(location: 0, length: length)
+        let hits: [Token]
+        if length > 2048 || mode.style == "json" {
+            guard let source = textStorage?.mutableString else { return }
+            if length > 2048 {
+                // A single unwrapped paragraph can be wider than the window.
+                wideViewport = visibleRect
+                local = visiblePart(of: fragment, length: length)
+            }
+            hits = lexer.scanWindow(in: source, lines: lines,
+                                    range: NSRange(location: start + local.location, length: local.length), diagram: kind)
+        } else {
+            hits = lexer.scan(paragraph.attributedString.string, diagram: kind)
+        }
         if mode.style == "md", kind == nil, !hits.isEmpty, let source = textStorage?.mutableString,
            paragraphs.isLiteral(start, in: source) { return }
         for hit in hits {
-            guard let a = content.location(range.location, offsetBy: hit.range.location),
+            guard let a = content.location(range.location, offsetBy: local.location + hit.range.location),
                   let b = content.location(a, offsetBy: hit.range.length),
                   let span = NSTextRange(location: a, end: b) else { continue }
             layout.setRenderingAttributes([.foregroundColor: palette[hit.role]], for: span)
         }
+    }
+
+    private func visiblePart(of fragment: NSTextLayoutFragment, length: Int) -> NSRange {
+        let frame = fragment.layoutFragmentFrame
+        let clip = visibleRect.offsetBy(dx: -textContainerOrigin.x - frame.minX,
+                                        dy: -textContainerOrigin.y - frame.minY).insetBy(dx: -128, dy: -32)
+        if fragment.state == .layoutAvailable {
+            let rows = fragment.textLineFragments
+            if !wraps, let row = rows.first {
+                let a = row.characterIndex(for: NSPoint(x: clip.minX, y: 0))
+                let b = row.characterIndex(for: NSPoint(x: clip.maxX, y: 0))
+                if min(a, b) >= 0, a != b, max(a, b) <= length {
+                    return NSRange(location: min(a, b), length: abs(b - a))
+                }
+            } else if let a = rows.first(where: { $0.typographicBounds.maxY >= clip.minY }),
+                      let b = rows.last(where: { $0.typographicBounds.minY <= clip.maxY }) {
+                return NSUnionRange(a.characterRange, b.characterRange)
+            }
+        }
+        return NSRange(location: 0, length: min(2048, length))
     }
 }
 

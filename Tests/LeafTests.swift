@@ -90,7 +90,7 @@ private func mode(_ suffix: String) -> Mode {
         #expect(lexer.scan(source).map(\.role) == roles)
     }
     let json = try #require(Lexer(mode("json")))
-    #expect(json.scan(String(repeating: "1", count: 8193)).isEmpty)
+    #expect(json.scan(String(repeating: "1", count: 8193)).first?.range == NSRange(location: 0, length: 8193))
     #expect(json.scan(String(repeating: "1,", count: 3000)).count == 2400)
 }
 
@@ -115,7 +115,7 @@ private func mode(_ suffix: String) -> Mode {
             return [10,0x85,0x2028,0x2029].contains(ch) ||
                 (ch == 13 && (i + 1 == text.length || text.character(at: i + 1) != 10))
         }
-        #expect(map.ends == expected)
+        #expect((0..<(map.count - 1)).map(map.end) == expected)
     }
 }
 

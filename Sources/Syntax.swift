@@ -53,16 +53,15 @@ struct Token {
 }
 
 // 单行词法着色。每个分支只有一组外层捕获，避免写入文档属性。
-struct Lexer {
-    static let lineLimit = 8192
+enum Lexer {
+    case json
+    case patterns(NSRegularExpression, NSRegularExpression, [Int])
     private static let diagramRules = Dictionary(uniqueKeysWithValues: Mode.all.compactMap { mode -> (DiagramKind, Lexer)? in
         guard let kind = mode.diagram, let lexer = Lexer(mode) else { return nil }
         return (kind, lexer)
     })
-    let regex: NSRegularExpression
-    private let guarded: NSRegularExpression
-    let roles: [Int]
     init?(_ mode: Mode) {
+        if mode.style == "json" { self = .json; return }
         let quotes = #""(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*'"#
         let number = #"\b(?:0[xX][\dA-Fa-f]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\b"#
         let hash = #"#[^\r\n]*"#
@@ -76,10 +75,6 @@ struct Lexer {
                      (3, #"^ {0,3}(?:\x60{3,}|~{3,})[^\r\n]*"#),
                      (5, #"\x60[^\x60\r\n]+\x60"#), (4, #"\*\*[^*\r\n]+\*\*"#),
                      (3, #"\[[^\[\]\r\n]+\]\([^)\r\n]*\)"#), (6, #"^[ \t]*(?:[-*+]|\d+\.)[ \t]"#)]
-        case "json":
-            let decimal = #"(?<![\w.])-?(?:0|[1-9][0-9]*+)(?:\.[0-9]++)?(?:[eE][+-]?[0-9]++)?(?![\w.])"#
-            rules = [(7, slash), (3, #""(?:\\[^\r\n]|[^"\\\r\n])*"(?=[ \t]*:)"#),
-                     (5, quotes), (4, #"\b(?:null|true|false)\b"#), (6, decimal)]
         case "config":
             rules = [(7, hash), (3, #"^[ \t]*[A-Za-z0-9_.-]+(?=[ \t]*[:=])|^\[[^\]\r\n]+\]"#),
                      (5, quotes), (4, #"(?i:\b(?:null|true|false|yes|no)\b)"#), (6, number)]
@@ -112,13 +107,13 @@ struct Lexer {
         switch mode.style {
         case "md": unfinished = #"\[[^\[\]\r\n]+\]\("#
         case "markup": unfinished = #"<!--|["']"#
-        case "code", "json", "css": unfinished = #"/\*|["']"#
+        case "code", "css": unfinished = #"/\*|["']"#
         case "log", "stl": unfinished = ""
         default: unfinished = #"["']"#
         }
         let source = rules.map { "(" + $0.1 + ")" }.joined(separator: "|")
         guard let rx = try? NSRegularExpression(pattern: source, options: [.anchorsMatchLines]) else { return nil }
-        regex = rx
+        let guarded: NSRegularExpression
         if unfinished.isEmpty {
             guarded = rx
         } else {
@@ -126,29 +121,151 @@ struct Lexer {
             guard let safe = try? NSRegularExpression(pattern: long, options: [.anchorsMatchLines]) else { return nil }
             guarded = safe
         }
-        roles = rules.map { $0.0 }
+        self = .patterns(rx, guarded, rules.map { $0.0 })
+    }
+
+    // Return only the part of each token that belongs to this layout slice.
+    // The extra context handles e.g. a number or a key split at a slice boundary.
+    func scanWindow(in source: NSString, lines: LineMap, range: NSRange, diagram: DiagramKind? = nil) -> [Token] {
+        let lexer = diagram.flatMap { Self.diagramRules[$0] } ?? self
+        let line = lines.line(at: range.location)
+        let start = lines.start(line), stop = min(lines.length, NSMaxRange(range))
+        // One TextKit paragraph may span several Unicode display lines.
+        let end = max(lines.end(line), stop)
+        guard stop > range.location else { return [] }
+        var hits: [Token] = []
+        for base in stride(from: range.location, to: stop, by: 2048) {
+            let limit = min(stop, base + 2048)
+            let left = max(start, base - 96), right = min(end, limit + 96)
+            let context = NSRange(location: left, length: right - left)
+            if case .json = lexer {
+                let state = lines.quotes(in: source, from: start, to: left)
+                withUnsafeTemporaryAllocation(of: UInt16.self, capacity: context.length) { buffer in
+                    source.getCharacters(buffer.baseAddress!, range: context)
+                    scanJSON(UnsafeBufferPointer(buffer), state: state, continuedKey: { first in
+                        guard left + first <= limit, right < source.length,
+                              let end = lines.stringEnd(in: source, from: left + first),
+                              source.character(at: end) == 34 else { return false }
+                        var suffix = end + 1
+                        while suffix < source.length && suffix - end <= 96 {
+                            let c = source.character(at: suffix)
+                            if c != 32 && c != 9 { return c == 58 }
+                            suffix += 1
+                        }
+                        return false
+                    }) { a, b, role in
+                        let lo = max(base, left + a), hi = min(limit, left + b)
+                        if hi > lo {
+                            // A compact numeric array can have hundreds of digits and commas
+                            // per slice. Give adjacent numbers and their comma one paint run.
+                            var start = lo - range.location
+                            if role == 6, let last = hits.last, last.role == 6,
+                               NSMaxRange(last.range) + 1 == start, buffer[lo - left - 1] == 44 {
+                                start = hits.removeLast().range.location
+                            }
+                            hits.append(Token(range: NSRange(location: start, length: hi - range.location - start), role: role))
+                        }
+                    }
+                }
+                continue
+            }
+            let value = source.substring(with: context)
+            for hit in lexer.scan(value) {
+                let offset = left + hit.range.location
+                let lo = max(base, offset), hi = min(limit, offset + hit.range.length)
+                if hi > lo {
+                    hits.append(Token(range: NSRange(location: lo - range.location, length: hi - lo), role: hit.role))
+                }
+            }
+        }
+        return hits
+    }
+
+    // A minified JSON line can contain millions of tokens. Scan the bounded
+    // UTF-16 slice directly, including strings that began on a previous page.
+    private func scanJSON(_ s: UnsafeBufferPointer<UInt16>, state: LineMap.Quotes,
+                          continuedKey: ((Int) -> Bool)? = nil,
+                          emit: (Int, Int, Int) -> Void) {
+        let n = s.count
+        var i = 0
+        func string(_ start: Int, quote: UInt16) {
+            let first = i
+            while i < n {
+                let c = s[i]
+                i += 1
+                if c == 10 || c == 13 { i -= 1; break }
+                if c == 92 && i < n { i += 1 }
+                else if c == quote { break }
+            }
+            var next = i
+            while next < n && (s[next] == 32 || s[next] == 9) { next += 1 }
+            let key = next < n ? s[next] == 58 : quote == 34 && continuedKey?(first) == true
+            emit(start, i, key ? 3 : 5)
+        }
+        if state.inside {
+            if state.escaped { i = 1 }
+            string(0, quote: 34)
+        }
+        while i < n {
+            let start = i, c = s[i]
+            i += 1
+            switch c {
+            case 34, 39: string(start, quote: c)
+            case 92 where i < n && (s[i] == 34 || s[i] == 92):
+                // An escaped quote in a partially typed value is not a new string.
+                i += 1
+            case 45, 48...57:
+                while i < n && ((48...57).contains(s[i]) || s[i] == 46) { i += 1 }
+                if i < n && (s[i] == 101 || s[i] == 69) {
+                    i += 1
+                    if i < n && (s[i] == 43 || s[i] == 45) { i += 1 }
+                    while i < n && (48...57).contains(s[i]) { i += 1 }
+                }
+                emit(start, i, 6)
+            case 110, 116, 102:
+                let word = c == 110 ? "null" : c == 116 ? "true" : "false"
+                if s[start...].starts(with: word.utf16) {
+                    i = start + word.utf16.count
+                    emit(start, i, 4)
+                }
+            case 47 where i < n && s[i] == 47:
+                while i < n && s[i] != 10 && s[i] != 13 { i += 1 }
+                emit(start, i, 7)
+            case 47 where i < n && s[i] == 42:
+                i += 1
+                while i + 1 < n && !(s[i] == 42 && s[i + 1] == 47) { i += 1 }
+                i = min(n, i + 2)
+                emit(start, i, 7)
+            default: break
+            }
+        }
     }
 
     func scan(_ text: String, diagram: DiagramKind? = nil) -> [Token] {
         let lexer = diagram.flatMap { Self.diagramRules[$0] } ?? self
-        if text.utf16.count > Self.lineLimit {
-            var run = 0
-            for unit in text.utf16 {
-                run = (unit == 10 || unit == 13) ? 0 : run + 1
-                if run > Self.lineLimit { return [] }
-            }
-        }
         var hits = [Token]()
+        guard case let .patterns(regex, guarded, roles) = lexer else {
+            func collectJSON(_ units: UnsafeBufferPointer<UInt16>) {
+                scanJSON(units, state: .init()) { a, b, role in
+                    if hits.count < 2400 {
+                        hits.append(Token(range: NSRange(location: a, length: b - a), role: role))
+                    }
+                }
+            }
+            text.utf16.withContiguousStorageIfAvailable(collectJSON)
+                ?? Array(text.utf16).withUnsafeBufferPointer(collectJSON)
+            return hits
+        }
         func collect(_ part: String, offset: Int) {
             let range = NSRange(location: 0, length: part.utf16.count)
-            let expression = range.length > 128 ? lexer.guarded : lexer.regex
+            let expression = range.length > 128 ? guarded : regex
             expression.enumerateMatches(in: part, range: range) { match, _, stop in
                 guard let match else { return }
                 defer { if hits.count >= 2400 { stop.pointee = true } }
                 let position = offset + match.range.location
-                for i in lexer.roles.indices where match.range(at: i + 1).location != NSNotFound {
+                for i in roles.indices where match.range(at: i + 1).location != NSNotFound {
                     let range = NSRange(location: position, length: match.range.length)
-                    hits.append(Token(range: range, role: lexer.roles[i]))
+                    hits.append(Token(range: range, role: roles[i]))
                     return
                 }
                 // The only noncapturing branch is an unfinished term. Each retry

@@ -3,3 +3,8 @@
 /.swiftpm/
 .DS_Store
 __pycache__/
+*.p12
+*.pfx
+*.key
+*.cer
+*.provisionprofile

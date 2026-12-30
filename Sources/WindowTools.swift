@@ -130,7 +130,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         // Avoid reusing the old width's estimated scroll offset during
         // resize. Both callers reveal the source after the split settles.
         if editor.visibleRect.minY > 0 {
-            if editor.lines.available { editor.textLayoutManager?.textViewportLayoutController.layoutViewport() }
+            if !editor.lines.isLarge { editor.textLayoutManager?.textViewportLayoutController.layoutViewport() }
             else { editor.scroll(.zero) }
         }
         let split = DocumentSplitView(frame: root.bounds)
@@ -163,7 +163,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         // Reattaching the scroll view can reset the clip origin even if
         // the selection stays unchanged. Save the text position first.
         let anchor = editor.reflowAnchor
-        if anchor != nil, !editor.lines.available { editor.scroll(.zero) }
+        if anchor != nil, editor.lines.isLarge { editor.scroll(.zero) }
         root.removeFromSuperview()
         window.contentView = root
         updateMinimum(window)
@@ -181,7 +181,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
     // A width change can leave TextKit with a one-screen height estimate.
     // Lay out the new viewport before asking it to reveal a distant caret.
     private func resetEstimatedHeight(_ editor: LeafEditor) {
-        if !editor.lines.available, let lm = editor.textLayoutManager, let store = lm.textContentManager {
+        if editor.lines.isLarge, let lm = editor.textLayoutManager, let store = lm.textContentManager {
             lm.invalidateLayout(for: store.documentRange)
             lm.textViewportLayoutController.layoutViewport()
         }
@@ -214,7 +214,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
             // space between both ends so the first and last lines stay whole.
             let visible = editor.visibleRect
             let overflow = editor.frame.height - visible.height
-            if editor.lines.available, overflow > 0, overflow <= editor.textContainerInset.height * 2 {
+            if !editor.lines.isLarge, overflow > 0, overflow <= editor.textContainerInset.height * 2 {
                 editor.scroll(NSPoint(x: visible.minX, y: floor(overflow / 2)))
             }
         } else {
@@ -287,10 +287,9 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         return true
     }
 
-    func updatePosition(_ position: String, help: String, available: Bool) {
+    func updatePosition(_ position: String, help: String) {
         if marker.title != position { marker.title = position }
         if marker.toolTip != help { marker.toolTip = help }
-        if marker.isEnabled != available { marker.isEnabled = available }
     }
     private func updateMinimum(_ window: NSWindow) {
         let split = preview != nil || markdown?.split == true
@@ -415,7 +414,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         guard let text = editor.textStorage?.mutableString else { return }
         let entries = Section.outline(text, mode: editor.mode, lines: editor.lines)
         if entries.isEmpty {
-            let title = editor.lines.available ? "没有可跳转的标题或符号" : "大文件已暂停大纲索引"
+            let title = "没有可跳转的标题或符号"
             menu.addItem(withTitle: title, action: nil, keyEquivalent: "").isEnabled = false
         }
         let caret = markdown.flatMap { $0.split ? nil : $0.readingOffset } ?? editor.selectedRange().location

@@ -1,4 +1,4 @@
-# Leaf 0.2.3
+# Leaf 0.2.4
 
 适用于 macOS 26 及以上版本的原生文本编辑器。编辑区使用 Swift、AppKit 与 TextKit 2，工具栏和右下角的文件控件使用系统 Liquid Glass。
 
@@ -10,7 +10,7 @@ Leaf is a native UTF-8 text editor for macOS 26 and later. It includes Markdown 
 
 ## 在 Mac 上运行
 
-使用完整 Xcode 从源码构建，无需开启截图。下载的预构建包仅供 Apple 芯片 Mac 使用，采用临时签名，未经公证。建议按下列步骤在本机编译。
+使用完整 Xcode 从源码构建，无需开启截图。已发布的 0.2.3 预构建包适用于 Apple 芯片 Mac，采用临时签名，未经公证。建议按下列步骤在本机编译。
 
 ```sh
 git clone https://github.com/FradSer/Leaf.git
@@ -38,6 +38,13 @@ leaf -- -draft.txt
 若新终端找不到 `leaf`，可把上面的 `export` 一行加入 `~/.zshrc`。应用留在原位置更新时，链接继续有效。仅当链接指向 Leaf 时才用 `unlink "$HOME/.local/bin/leaf"` 移除。
 
 `leaf` 启动或切回应用。传入一个或多个已有且可读的本地文件，支持绝对路径和相对路径。`-g` 保持终端在前台，`--` 后的文件名可以以短横线开头。命令先检查整批路径，再交给系统打开，不创建缺失文件，不读取标准输入。用 `leaf --help` 查看选项。
+
+## Apple 签名
+
+包标识固定为 `leaf.frad.me`。用 `security find-identity -v -p codesigning` 检查已安装的签名身份。若同类证书超过一张，用环境变量 `LEAF_SIGNING_IDENTITY` 指定所选证书的 SHA-1 标识。缺少有效证书或对应私钥时，以下命令会停止。[在本机恢复签名身份](https://developer.apple.com/documentation/xcode/sharing-your-teams-signing-certificates)时，切勿将私钥、签名身份存档或密码放入工程。
+
+- `./Build-and-Capture.command --development` 使用 Apple Development，生成 `build/Development/Leaf.app` 供本机开发。
+- `./Build-and-Capture.command --signed` 使用 Developer ID Application、强化运行时和安全时间戳，生成 `build/Signed/Leaf.app`。该构建供站外分发，发布前还需完成 Apple 公证。Mac App Store 采用[独立的 Apple Distribution 签名流程](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)。
 
 ## 沙盒构建
 
@@ -105,9 +112,13 @@ Mermaid 支持常见流程图、时序图、类图、状态图、实体关系图
 
 23 种文件模式，未知扩展名按纯文本处理。读写 UTF-8，保留 BOM 与已有换行，回车沿用原文首个换行风格。含空字节或不能按 UTF-8 无损解码的文件会被拒绝。
 
-文件完整解码后编辑。换行索引增量更新，超过 16,777,216 个 UTF-16 单元暂停行号、行跳转、大纲、源码着色和增量搜索，仍可按 `⌘G` 查找下一个匹配。这时 Markdown 图表面板只列当前页的图表。大于 16 MiB 的 ASCII 文件按页存储，首次输入中文只转换相关页。只要一行的 UTF-8 编码超过 4 MiB，中英文文稿也会使用分页存储，按段落边界定位和排版。分页不会改变文件格式。
+打开时完整解码 UTF-8。Leaf 按块维护换行索引，输入时只重新扫描受影响的块。大文件保留行号、行跳转和语法高亮。大纲在打开菜单时扫描前 6,000 行，最多列出 120 项。超过 16,777,216 个 UTF-16 单元时暂停增量搜索，可按 `⌘G` 查找下一个匹配。此时 Markdown 图表面板只列当前页的图表。
 
-行号只遍历当前视口。可见段落采用基础词法着色，每段最多 2,400 项，超过 8,192 个 UTF-16 单元的逻辑行跳过着色。打开、粘贴或合并文本时，超过 16,384 字节的行会触发自动折行。手动关掉折行后，编辑器尊重当前选择。折行时只读取布局需要的长行片段，按字形边界切分，保留原文。关闭行号索引后，编辑器会按需定位长段落。手动关闭折行时，超长行需要完整布局。
+行号随可见区域绘制。超长行自动折行时，第一条完整可见的折行旁会显示源文件行号。源码着色随 TextKit 2 排版更新，横向滚动时只解析可见部分及少量相邻文本。JSON 跨块记录引号与转义状态。着色不修改源文本。其他语言采用局部词法分析，跨行或超长字符串和注释的颜色可能不完整。
+
+打开、粘贴或合并文本时，单行超过 16,384 个 UTF-8 字节会触发折行。手动关闭折行后，超长行需要完整布局。大于 16 MiB 的 ASCII 文件及单行超过 4 MiB 的文稿使用分页存储。分页与折行都保留原始文件格式。
+
+系统调度原位自动保存。支持文件修订标识的本地文稿在后台编码、协调写入并核对磁盘版本。写入期间的新输入留待下次保存。首次自动保存及后续间隔至少一小时的保存会在支持版本记录的磁盘上保留之前的内容。手动存储、另存为、iCloud 和网络卷沿用系统存储流程。
 
 在分页文稿中向前查找至少 4 个可打印 ASCII 字符时，Leaf 会按换行边界跳过不可能匹配的纯 ASCII 文本块。系统负责确认匹配位置。跨行、正则表达式和含多语言字符的文本块仍用系统查找。
 

@@ -94,7 +94,7 @@ def main():
     parser.add_argument("--app", type=Path, default=ROOT / "build/Leaf.app")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--only", nargs="+", help="fixture file names")
-    parser.add_argument("--large", action="store_true", help="Include a log beyond the 16 Mi-unit indexing limit.")
+    parser.add_argument("--large", action="store_true", help="Include a 50 MiB log with hundreds of thousands of lines.")
     parser.add_argument("--stress", action="store_true", help="Include long JSON records with CRLF and short trailing lines.")
     parser.add_argument("--unicode", action="store_true", help="Run the four multilingual documents with Chinese and emoji.")
     parser.add_argument("--documents", action="store_true", help="Generate four large notebooks, a 144 MiB log and 100 MiB of single-line JSON.")

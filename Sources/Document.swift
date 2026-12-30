@@ -9,6 +9,7 @@ struct Source {
     let newline: String
     let hasLongLines: Bool
     let usePages: Bool
+    let isASCII: Bool
     init(_ data: Data) throws {
         let prefix = data.starts(with: [0xEF, 0xBB, 0xBF])
         var ending: String?
@@ -61,7 +62,8 @@ struct Source {
         hasLongLines = longest > LeafStorage.threshold
         // Page multi-megabyte lines for fast paragraph lookup. Also avoid
         // promoting an entire large ASCII file on the first Unicode edit.
-        usePages = longest > 4 * 1024 * 1024 || (data.count > LineMap.limit && bits < 128)
+        isASCII = bits < 128
+        usePages = longest > 4 * 1024 * 1024 || (data.count > LineMap.largeSize && isASCII)
     }
     static func encode(_ string: String, bom: Bool) -> Data {
         // Read UTF-16 storage once. Foundation returns the next scalar boundary.
@@ -138,7 +140,7 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
     private var bom = false
     private var duplicateName: String?
     private var editorURL: URL?
-    // AppKit owns the document title menu, locking, autosave and version history.
+    // AppKit owns the document title menu, locking and autosave scheduling.
     // Benchmarks undo temporary insertions and must never write their input.
     override class var autosavesInPlace: Bool { Benchmark.input == nil }
     // Keep the first filename and extension under the user's control.
@@ -156,17 +158,19 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
     nonisolated override func read(from url: URL, ofType typeName: String) throws {
         let info = try url.resourceValues(forKeys: [.isRegularFileKey])
         guard info.isRegularFile == true else { throw CocoaError(.fileReadUnsupportedScheme) }
+        let original = Revision(url)
         let data = try Data(contentsOf: url, options: [.mappedIfSafe])
         let source = try Source(data)
+        revision.withLock { $0 = original }
         inbox.withLock { $0 = source }
     }
     private typealias Snapshot = @Sendable () -> Data
-    private let outbox = Mutex<Snapshot?>(nil)
+    private let outbox = Mutex<(encode: Snapshot, versioned: Bool)?>(nil)
     override func canAsynchronouslyWrite(to url: URL, ofType typeName: String, for saveOperation: SaveOperationType) -> Bool {
         // AppKit makes this decision on the main actor before blocking UI for
         // its serialized write. The writer must never wait for the main actor.
         guard let capture = snapshot() else { return false }
-        outbox.withLock { $0 = capture }
+        outbox.withLock { $0 = (capture, false) }
         return true
     }
     private func snapshot() -> Snapshot? {
@@ -178,17 +182,113 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
         // AppKit can reject a destination before asking for the document data.
         defer { outbox.withLock { $0 = nil } }
         try super.writeSafely(to: url, ofType: typeName, for: operation)
+        if operation == .saveOperation || operation == .saveAsOperation || operation == .autosaveInPlaceOperation {
+            let updated = Revision(url)
+            revision.withLock { $0 = updated }
+        }
     }
     nonisolated override func data(ofType typeName: String) throws -> Data {
         let encode: Snapshot?
         if Thread.isMainThread {
             encode = MainActor.assumeIsolated { snapshot() }
         } else {
-            encode = outbox.withLock { $0 }
+            encode = outbox.withLock { $0?.encode }
             unblockUserInteraction()
         }
         guard let encode else { throw CocoaError(.fileWriteUnknown) }
         return encode()
+    }
+    // A different inode can have exactly the same modification date. Never
+    // apply a pending snapshot to a file that has been replaced externally.
+    private struct Revision: Equatable {
+        let url: URL
+        let file: Data
+        let generation: Data
+        let modified: Date
+        init?(_ location: URL) {
+            var url = location
+            url.removeAllCachedResourceValues()
+            guard let info = try? url.resourceValues(forKeys: [.volumeIsLocalKey, .isRegularFileKey,
+                    .fileResourceIdentifierKey, .generationIdentifierKey, .contentModificationDateKey]),
+                  info.volumeIsLocal == true, info.isRegularFile == true,
+                  !FileManager.default.isUbiquitousItem(at: url),
+                  let file = info.fileResourceIdentifier as? Data,
+                  let generation = info.generationIdentifier as? Data,
+                  let modified = info.contentModificationDate else { return nil }
+            self.url = url
+            self.file = file
+            self.generation = generation
+            self.modified = modified
+        }
+    }
+    private let revision = Mutex<Revision?>(nil)
+    private var checkpoint: (revision: Revision, time: ContinuousClock.Instant)?
+    nonisolated override var backupFileURL: URL? {
+        // The coordinated writer has already preserved the on-disk version.
+        if outbox.withLock({ $0?.versioned == true }) { return nil }
+        return super.backupFileURL
+    }
+
+    // AppKit's normal in-place save can wait for a Spotlight update on the
+    // main thread after the write. Keep the file transaction on a worker.
+    // Explicit saves, new files, recovery copies and other providers use AppKit.
+    override func save(to url: URL, ofType type: String, for operation: SaveOperationType,
+                       completionHandler complete: @escaping (Error?) -> Void) {
+        guard operation == .autosaveInPlaceOperation, url == fileURL, type == fileType,
+              autosavedContentsFileURL == nil, fileModificationDate != nil, !isDraft, !isLocked,
+              revision.withLock({ $0?.url == url }) else {
+            super.save(to: url, ofType: type, for: operation, completionHandler: complete)
+            return
+        }
+        performAsynchronousFileAccess { [self] finish in
+            guard url == fileURL, let original = revision.withLock({ $0 }),
+                  let date = fileModificationDate, let capture = snapshot() else {
+                finish()
+                complete(CocoaError(.fileWriteUnknown))
+                return
+            }
+            let token = changeCountToken(for: operation)
+            // Keep the pre-edit version once per session and at hourly intervals.
+            let recent = checkpoint.flatMap {
+                $0.revision == original && $0.time.duration(to: .now) < .seconds(3600) ? $0.time : nil
+            }
+            let end: @MainActor @Sendable (Result<Revision, Error>) -> Void = { [self] result in
+                let error: Error?
+                switch result {
+                case .success(let current):
+                    fileModificationDate = current.modified
+                    checkpoint = (current, recent ?? .now)
+                    updateChangeCount(withToken: token, for: operation)
+                    error = nil
+                case .failure(let problem): error = problem
+                }
+                finish()
+                complete(error)
+            }
+            DispatchQueue.global(qos: .userInitiated).async { [self] in
+                let coordinator = NSFileCoordinator(filePresenter: self)
+                var result: Result<Revision, Error>?
+                var error: NSError?
+                coordinator.coordinate(writingItemAt: url, options: [], error: &error) { target in
+                    result = Result {
+                        guard target == url, original.modified == date, Revision(target) == original else {
+                            throw CocoaError(.fileWriteFileExists, userInfo: [NSURLErrorKey: url,
+                                NSLocalizedDescriptionKey: "文件已被其他程序更改。请检查磁盘上的版本。"])
+                        }
+                        guard FileManager.default.isWritableFile(atPath: target.path) else { throw CocoaError(.fileWriteNoPermission) }
+                        if recent == nil, self.backupFileURL != nil {
+                            _ = try NSFileVersion.addOfItem(at: target, withContentsOf: target, options: [])
+                        }
+                        self.outbox.withLock { $0 = (capture, true) }
+                        try self.writeSafely(to: target, ofType: type, for: operation)
+                        guard let saved = self.revision.withLock({ $0 }) else { throw CocoaError(.fileWriteUnknown) }
+                        return saved
+                    }
+                }
+                let final = result ?? .failure(error ?? CocoaError(.fileWriteUnknown) as NSError)
+                continueAsynchronousWorkOnMainThread { MainActor.assumeIsolated { end(final) } }
+            }
+        }
     }
     override func duplicate() throws -> NSDocument {
         // AppKit removes the extension from the localized copy name. A mode

@@ -37,7 +37,7 @@ enum Benchmark {
             // Programmatic insertions have no key event to close the undo group.
             manager.groupsByEvent = false
             let count = storage.length
-            let lineCount = editor.lines.available ? editor.lines.count : 0
+            let lineCount = editor.lines.count
             try await Task.sleep(for: .milliseconds(150))
             var entries = [[UInt64]]()
             var jumps = [UInt64]()

@@ -64,7 +64,7 @@ private func checkElements(_ storage: LeafStorage, _ expected: String) throws {
 
 @Test(arguments: [true, false]) @MainActor func layoutKeepsLeadingMarksAndFormatControls(indexed: Bool) throws {
     let storage = LeafStorage()
-    // Place the 512-unit cuts inside leading accents, an Arabic prefix and a Devanagari sequence.
+    // Place the 256-unit cuts inside leading accents, an Arabic prefix and a Devanagari sequence.
     let source = "a\r\n" + String(repeating: "\u{301}", count: 513)
         + String(repeating: "x", count: 510) + "\u{600}1"
         + String(repeating: "x", count: 509) + "क्\u{200C}ष"
@@ -218,7 +218,7 @@ private func checkElements(_ storage: LeafStorage, _ expected: String) throws {
                 }
                 return false
             }
-            let expected = wraps ? NSRange(location: 512, length: 514) : NSRange(location: 2, length: text.utf16.count - 2)
+            let expected = wraps ? NSRange(location: 512, length: 258) : NSRange(location: 2, length: text.utf16.count - 2)
             #expect(actual == expected)
         }
         #expect(storage.textStorage?.string.utf8.elementsEqual(text.utf8) == true)
@@ -338,7 +338,8 @@ private func checkElements(_ storage: LeafStorage, _ expected: String) throws {
         var lines = LineMap()
         let native = expected as NSString
         lines.edit(native, range: NSRange(location: 0, length: native.length), delta: native.length)
-        #expect(editor.lines.available && editor.lines.ends == lines.ends)
+        #expect(editor.lines.count == lines.count)
+        #expect((0..<lines.count).allSatisfy { editor.lines.start($0) == lines.start($0) })
         #expect(editor.lines.length == native.length)
         #expect(storage.data(bom: editor.hasBOM) == Data(("\u{feff}" + expected).utf8))
     }
@@ -439,7 +440,7 @@ private func checkElements(_ storage: LeafStorage, _ expected: String) throws {
     }
 }
 
-@Test @MainActor func longParagraphsAcrossPages() throws {
+@Test @MainActor func longParagraphsAcrossPages() {
     let store = PagedStorage()
     store.useLargePages = true
     let width = PagedStorage.pageSize * 4
@@ -448,14 +449,20 @@ private func checkElements(_ storage: LeafStorage, _ expected: String) throws {
         + String(repeating: "y", count: width + 3) + "\u{2029}tail"
     store.mutableString.setString(text)
     let before = store.string as NSString
-    let line = try #require(store.longLine(at: split))
+    func paragraph(at index: Int) -> (span: NSRange, contentEnd: Int) {
+        var start = 0, end = 0, content = 0
+        (store.string as NSString).getParagraphStart(&start, end: &end, contentsEnd: &content,
+                                                      for: NSRange(location: index, length: 1))
+        return (NSRange(location: start, length: end - start), content)
+    }
+    let line = paragraph(at: split)
     #expect(line.span == NSRange(location: 2, length: split - 1))
     #expect(line.contentEnd == split - 1)
-    let next = try #require(store.longLine(at: split + 1))
+    let next = paragraph(at: split + 1)
     #expect(next.span.location == split + 1)
     #expect(next.contentEnd == split + width + 4)
     store.replaceCharacters(in: NSRange(location: 0, length: 1), with: "Leaf")
-    #expect(store.longLine(at: 5)?.span.location == 5)
+    #expect(paragraph(at: 5).span.location == 5)
     #expect(before.paragraphRange(for: NSRange(location: split, length: 1)) == line.span)
     for separator in ["\u{2028}", "\u{85}"] {
         store.replaceCharacters(in: NSRange(location: 8, length: 1), with: separator)
@@ -463,10 +470,10 @@ private func checkElements(_ storage: LeafStorage, _ expected: String) throws {
         let probe = NSRange(location: 10, length: 1)
         #expect(s.lineRange(for: probe).location == 9)
         #expect(s.paragraphRange(for: probe).location == 5)
-        #expect(store.longLine(at: 10) == nil)
+        #expect(paragraph(at: 10).span.location == 5)
     }
     store.mutableString.setString(text)
-    #expect(store.longLine(at: split)?.span == line.span)
+    #expect(paragraph(at: split).span == line.span)
 }
 
 @Test @MainActor func pagedSlicesKeepAttributes() {

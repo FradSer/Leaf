@@ -131,7 +131,7 @@ final class DiagramPreview: PreviewPane {
         update = Task { [weak self] in
             if afterEdit { try? await Task.sleep(for: .milliseconds(180)) }
             guard !Task.isCancelled, let self, let editor, !editor.hasMarkedText() else { return }
-            if !editor.lines.available {
+            if editor.lines.isLarge {
                 guard editor.mode.style == "md", let storage = editor.textStorage else {
                     showMessage("文件过大，图表预览已暂停。")
                     return

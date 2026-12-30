@@ -32,16 +32,17 @@ func selfCheck() throws {
     let buffer = NSMutableString(string: "a\r\nb\rc\n")
     var lines = LineMap()
     lines.edit(buffer, range: NSRange(location: 0, length: buffer.length), delta: buffer.length)
-    try expect(lines.ends == [2, 4, 6] && lines.start(3) == 7, "混合换行索引失败")
+    func ends() -> [Int] { (0..<(lines.count - 1)).map(lines.end) }
+    try expect(ends() == [2, 4, 6] && lines.start(3) == 7, "混合换行索引失败")
     func replace(_ at: Int, _ old: Int, _ new: String) {
         buffer.replaceCharacters(in: NSRange(location: at, length: old), with: new)
         let n = new.utf16.count
         lines.edit(buffer, range: NSRange(location: at, length: n), delta: n - old)
     }
     replace(2, 0, "🌿")
-    try expect(lines.ends == [1, 4, 6, 8], "拆分 CRLF 时索引有误")
+    try expect(ends() == [1, 4, 6, 8], "拆分 CRLF 时索引有误")
     replace(2, 2, "")
-    try expect(lines.ends == [2, 4, 6] && lines.line(at: 3) == 1, "合并 CRLF 时索引有误")
+    try expect(ends() == [2, 4, 6] && lines.line(at: 3) == 1, "合并 CRLF 时索引有误")
     replace(0, buffer.length, "# 开始\n\n## 终点")
     let sections = Section.outline(buffer, mode: Mode.all[1], lines: lines)
     try expect(sections.count == 2 && sections[1].depth == 1 && sections[1].offset == 6, "大纲或定位失败")
@@ -49,6 +50,6 @@ func selfCheck() throws {
     let symbols = Section.outline(buffer, mode: Mode.all[2], lines: lines)
     try expect(symbols.map { $0.title } == ["Frame", "shoot"], "Swift 符号提取失败")
     replace(0, buffer.length, String(repeating: "a", count: 16_383) + "\r\n🌿\u{2028}\n")
-    try expect(lines.ends == [16_384, 16_387, 16_388], "分块换行索引失败")
+    try expect(ends() == [16_384, 16_387, 16_388], "分块换行索引失败")
     print("Leaf 自检通过　文件模式 \(Mode.all.count) 种，已检查编码、着色、换行索引与大纲。")
 }

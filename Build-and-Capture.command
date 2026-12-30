@@ -17,14 +17,33 @@ fail() {
 [[ "$(uname -s)" == Darwin ]] || fail '请在安装了 Xcode 26 或相应命令行工具的 Mac 上运行。'
 build="$PWD/build"
 [[ ! -L "$build" ]] || fail "无法写入符号链接 $build。"
-signing=()
+identity=-
+signing=(--timestamp=none)
 case "${1:-}" in
     ""|--build-only|--gallery) ;;
     --sandbox)
         build="$build/Sandbox"
-        signing=(--options runtime --entitlements "$PWD/Leaf.entitlements")
+        signing+=(--options runtime --entitlements "$PWD/Leaf.entitlements")
         ;;
-    *) fail '用法：Build-and-Capture.command [--build-only | --sandbox | --gallery]' ;;
+    --signed|--development)
+        issuer='Developer ID Application'
+        build="$build/Signed"
+        signing=(--options runtime --timestamp)
+        if [[ "$1" == --development ]]; then
+            issuer='Apple Development'
+            build="$PWD/build/Development"
+            signing=(--options runtime --timestamp=none)
+        fi
+        # Select a single matching identity with its private key. Never fall
+        # back to ad hoc signing or silently choose a different team.
+        matches="$(security find-identity -v -p codesigning | awk -v issuer="$issuer" \
+            -v id="${LEAF_SIGNING_IDENTITY:-}" 'index($0, "\"" issuer ": ") &&
+            (id == "" || toupper(id) == $2) {print $2}')"
+        [[ -n "$matches" ]] || fail "找不到可用的 $issuer 签名身份。请在 Xcode 的 Apple Accounts 中检查证书与私钥。"
+        [[ "$matches" != *$'\n'* ]] || fail "有多个 $issuer 签名身份。请用 LEAF_SIGNING_IDENTITY 指定证书的 SHA-1 标识。"
+        identity="$matches"
+        ;;
+    *) fail '用法：Build-and-Capture.command [--build-only | --sandbox | --gallery | --signed | --development]' ;;
 esac
 os_version="$(sw_vers -productVersion)"
 (( ${os_version%%.*} >= 26 )) || fail "需要 macOS 26 或更新版本。当前系统为 $os_version。"
@@ -65,6 +84,7 @@ sdk="$(xcrun --sdk macosx --show-sdk-version)" || fail '找不到 macOS SDK，�
 (( ${sdk%%.*} >= 26 )) || fail "当前 SDK 为 $sdk，请改用 macOS 26 SDK 或更新版本。"
 xcrun --sdk macosx swiftc --version
 plutil -lint Resources/Info.plist
+[[ "$(plutil -extract CFBundleIdentifier raw Resources/Info.plist)" == leaf.frad.me ]] || fail 'Leaf 的包标识必须为 leaf.frad.me。'
 
 stage=编译
 print -r -- "1/3 正在编译 Leaf，使用 macOS $sdk SDK。"
@@ -89,9 +109,14 @@ xcrun swift build -c release --disable-index-store --only-use-versions-from-reso
 bin="$(xcrun swift build -c release --show-bin-path)"
 cp -X "$bin/Leaf" "$contents/MacOS/Leaf"
 xcrun strip -x "$contents/MacOS/Leaf"
-stage=本地签名
-codesign --force --sign - --timestamp=none "${signing[@]}" "$bundle"
-codesign --verify --strict "$bundle"
+stage=签名
+codesign --force --sign "$identity" "${signing[@]}" "$bundle"
+codesign --verify --strict -R='identifier "leaf.frad.me"' "$bundle"
+if [[ "$identity" != - ]]; then
+    codesign --verify --strict -R='anchor apple generic and identifier "leaf.frad.me"' "$bundle"
+    codesign --display --verbose=4 "$bundle" 2>&1 | grep -Fq "Authority=$issuer: " || fail '签名证书类型不符。'
+    print -r -- "已验证 $issuer 签名与 leaf.frad.me。"
+fi
 du -sh "$bundle"
 
 stage=自检
@@ -109,7 +134,7 @@ if [[ -e "$error_file" ]]; then
     mv "$error_file" "$run/previous-error.txt"
 fi
 print -r -- "应用位置 $app"
-if [[ "${1:-}" == --build-only || "${1:-}" == --sandbox ]]; then
+if [[ "${1:-}" == --build-only || "${1:-}" == --sandbox || "$identity" != - ]]; then
     print -r -- '3/3 构建完成。已跳过启动与截图。'
     exit 0
 fi

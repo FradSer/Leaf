@@ -49,7 +49,7 @@ private final class PagedText: NSString {
         }
     }
 
-    func paragraph(_ range: NSRange) -> Paragraph? {
+    private func paragraph(_ range: NSRange) -> Paragraph? {
         if range.location == length, range.length == 0, longParagraphs.last?.contentEnd == length { return longParagraphs.last }
         return longParagraphs.first { NSLocationInRange(range.location, $0.span) && NSMaxRange(range) <= NSMaxRange($0.span) }
     }
@@ -155,12 +155,6 @@ final class PagedStorage: NSTextStorage {
     var useLargePages = false
     private var text = PagedText()
     private var pages = [TextPage]()
-    private var hasLineOnlyBreaks = false
-
-    func longLine(at index: Int) -> (span: NSRange, contentEnd: Int)? {
-        guard !hasLineOnlyBreaks else { return nil }
-        return text.paragraph(NSRange(location: index, length: 1))
-    }
 
     override var string: String { text as String }
     override var length: Int { text.length }
@@ -227,12 +221,6 @@ final class PagedStorage: NSTextStorage {
         let first = max(0, range.location - (range.length == 0 ? 1 : 0))
         let attrs = length > 0 ? rawAttributes(at: first, effectiveRange: nil) : [:]
         let value = str as NSString
-        // NEL and LS separate lines but not paragraphs. Once either appears,
-        // let Foundation resolve line breaks until the next full replacement.
-        if range.length == length { hasLineOnlyBreaks = false }
-        if !hasLineOnlyBreaks, str.utf8.count != value.length {
-            hasLineOnlyBreaks = str.unicodeScalars.contains { $0.value == 0x85 || $0.value == 0x2028 }
-        }
         if range.length == length {
             pages = split(value) { NSAttributedString(string: value.substring(with: $0), attributes: attrs) }
         } else {

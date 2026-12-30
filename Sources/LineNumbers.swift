@@ -26,6 +26,8 @@ final class LineNumbers: NSRulerView {
               let content = layout.textContentManager,
               let viewport = layout.textViewportLayoutController.viewportRange else { return }
         let origin = convert(editor.textContainerOrigin, from: editor)
+        let top = convert(editor.visibleRect, from: editor).minY
+        var firstVisible = true
         let caret = editor.lines.line(at: editor.selectedRange().location)
         let regular: [NSAttributedString.Key: Any] = [.font: normal, .foregroundColor: ink[7]]
         let accent: [NSAttributedString.Key: Any] = [.font: active, .foregroundColor: ink[3]]
@@ -45,12 +47,22 @@ final class LineNumbers: NSRulerView {
                   editor.lines.length == 0 else { return false }
             let rect = fragment.layoutFragmentFrame.offsetBy(dx: origin.x, dy: origin.y)
             if rect.minY > dirtyRect.maxY { return false }
-            guard rect.maxY >= dirtyRect.minY, let first = fragment.textLineFragments.first else { return true }
+            guard rect.maxY >= top, let first = fragment.textLineFragments.first else { return true }
             let offset = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
             guard offset >= 0, offset <= editor.lines.length else { return false }
             let n = editor.lines.line(at: offset)
-            if editor.lines.start(n) == offset {
+            // A single wrapped source line can fill thousands of screens.
+            // Keep its number beside the first row visible in the viewport.
+            if firstVisible, editor.wraps, editor.lines.lineLength(at: offset) > LeafStorage.threshold {
+                if let row = fragment.textLineFragments.first(where: {
+                    $0.characterRange.length > 0 && rect.minY + $0.typographicBounds.midY >= top + digit.height / 2
+                }) {
+                    drawNumber(n, rect.minY + row.typographicBounds.midY)
+                    firstVisible = false
+                }
+            } else if editor.lines.start(n) == offset {
                 drawNumber(n, rect.minY + first.typographicBounds.midY)
+                firstVisible = false
             }
             if let extra = fragment.textLineFragments.last, extra !== first, extra.characterRange.length == 0,
                n + 2 == editor.lines.count {
