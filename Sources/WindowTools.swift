@@ -198,6 +198,13 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
             window.contentView?.layoutSubtreeIfNeeded()
             resetEstimatedHeight(editor)
             editor.revealSelection()
+            // When only the vertical padding overflows, share the remaining
+            // space between both ends so the first and last lines stay whole.
+            let visible = editor.visibleRect
+            let overflow = editor.frame.height - visible.height
+            if editor.lines.available, overflow > 0, overflow <= editor.textContainerInset.height * 2 {
+                editor.scroll(NSPoint(x: visible.minX, y: floor(overflow / 2)))
+            }
         } else {
             editor.enclosingScrollView?.isHidden = true
             glass.isHidden = true

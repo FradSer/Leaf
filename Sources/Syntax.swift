@@ -98,7 +98,9 @@ struct Lexer {
         case "sql":
             rules = [(7, #"--[^\r\n]*"#), (5, quotes), (4, "(?i:" + words + ")"), (6, number)]
         default:
-            rules = [(7, mode.style == "hash" ? hash : slash), (5, quotes), (4, words), (6, number)]
+            // Swift's $0 and $12 are shorthand argument names.
+            let literal = mode.suffix == "swift" ? #"(?<!\$)"# + number : number
+            rules = [(7, mode.style == "hash" ? hash : slash), (5, quotes), (4, words), (6, literal)]
             if mode.suffix == "swift" { rules.append((8, #"\b[A-Z]\w*"#)) }
             rules.append((3, #"\b[A-Za-z_]\w*(?=\()"#))
         }

@@ -116,6 +116,28 @@ private let examples = URL(fileURLWithPath: #filePath).deletingLastPathComponent
     #expect(editor.markdownPreview == nil)
 }
 
+@Test @MainActor func markdownSplitKeepsBothEndsWhenOnlyPaddingOverflows() throws {
+    let text = "# Walk\n" + String(repeating: "Short line\n", count: 28)
+    let (window, editor) = try openEditor("md", text)
+    editor.enclosingScrollView?.automaticallyAdjustsContentInsets = false
+    defer { editor.cancelPreview(); window.close() }
+    window.contentView?.layoutSubtreeIfNeeded()
+    editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+    editor.moveToOffset(text.utf16.count)
+    editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+    let inset = editor.textContainerInset.height
+    window.setContentSize(NSSize(width: 960, height: editor.frame.height - 1.5 * inset))
+    editor.scroll(.zero)
+    editor.toggleMarkdown(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
+    editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+    let visible = editor.visibleRect
+    #expect(visible.height < editor.frame.height)
+    #expect(visible.minY <= inset)
+    #expect(visible.maxY >= editor.frame.height - inset)
+    #expect(editor.selectedRange().location == text.utf16.count)
+}
+
 @Test @MainActor func reducedPDFOpensWithReadableLabelsAndNoMagnifiedMargins() async throws {
     let text = "flowchart LR\n" + (0..<100).map { "N\($0) -->|Apply changes to the next snapshot| N\($0 + 1)" }.joined(separator: "\n")
     let (window, editor) = try openEditor("mmd", text)

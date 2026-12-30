@@ -80,6 +80,7 @@ private func mode(_ suffix: String) -> Mode {
         ("md", "# Title\n**strong** \u{60}code\u{60}\n> quote", [3,4,5,7]),
         ("json", #"{"key":false,"n":3.14,"str":"true"}"#, [3,4,3,6,3,5]),
         ("swift", "let count = 35 // hello", [4,6,7]),
+        ("swift", "items.filter { $0.count > 0 && $12 < 3 }", [6,6]),
         ("css", "h1 { color: #ff0088 }", [4,3]),
         ("html", #"<img alt="A">"#, [3,4,5]),
         ("mmd", "flowchart TD\n  A --> B", [4,4,3])

@@ -147,8 +147,11 @@ final class DiagramPreview: PreviewPane {
                 tinted = !result.isEmpty
             }
             guard !blocks.isEmpty else {
-                showMessage(sourcePage == nil ? "在 Markdown 中添加 mermaid、geojson、topojson 或 stl 代码围栏即可预览。" :
-                    "当前页没有图表。将插入点移到图表代码块中即可预览。")
+                if sourcePage == nil {
+                    showMessage("添加代码块即可预览图表", hint: "支持 Mermaid、GeoJSON、TopoJSON 和 STL")
+                } else {
+                    showMessage("当前页没有图表", hint: "将插入点移到图表代码块中即可预览。")
+                }
                 return
             }
             let caret = editor.selectedRange().location - base
@@ -293,7 +296,7 @@ final class DiagramPreview: PreviewPane {
         }
     }
 
-    private func showMessage(_ message: String) {
+    private func showMessage(_ message: String, hint: String? = nil) {
         displayed = nil
         zoom.isHidden = true
         percentage.isHidden = true
@@ -304,7 +307,20 @@ final class DiagramPreview: PreviewPane {
             navigation.isHidden = true
         }
         let label = NSTextField(wrappingLabelWithString: message)
-        label.textColor = .secondaryLabelColor
+        label.textColor = .labelColor
+        if let hint {
+            let style = NSMutableParagraphStyle()
+            style.alignment = .center
+            style.paragraphSpacing = 6
+            let text = NSMutableAttributedString(string: message + "\n" + hint, attributes: [
+                .font: NSFont.systemFont(ofSize: 13), .paragraphStyle: style,
+                .foregroundColor: NSColor.labelColor.withAlphaComponent(0.72)
+            ])
+            text.addAttributes([.font: NSFont.systemFont(ofSize: 15, weight: .semibold),
+                                .foregroundColor: NSColor.labelColor],
+                               range: NSRange(location: 0, length: message.utf16.count))
+            label.attributedStringValue = text
+        }
         label.alignment = .center
         label.translatesAutoresizingMaskIntoConstraints = false
         canvas.subviews = [label]
