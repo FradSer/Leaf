@@ -13,6 +13,7 @@ final class LeafStorage: NSTextContentStorage {
     }
     fileprivate var navigatingSource = false
     private static let step = 512
+    private let controls = CharacterSet.controlCharacters as NSCharacterSet
     private final class Part: NSTextParagraph {
         var separator: NSTextRange?
         override var paragraphContentRange: NSTextRange? {
@@ -109,18 +110,36 @@ final class LeafStorage: NSTextContentStorage {
             let base = group.start
             let baseOffset = text === storage ? base : 0
             let last = length > Self.threshold ? (length - 3) / Self.step : 0
+            var cluster = NSRange()
             func boundary(_ n: Int) -> Int {
                 if n <= 0 { return 0 }
                 if n > last { return length }
-                return storage.mutableString.rangeOfComposedCharacterSequence(at: base + n * Self.step).location - base
+                // A single cluster can span many slices. Scan it only once.
+                let index = base + n * Self.step
+                if !NSLocationInRange(index, cluster) {
+                    let s = storage.mutableString
+                    cluster = s.rangeOfComposedCharacterSequence(at: index)
+                    // Format marks can join two separate NSString clusters.
+                    if cluster.location > base, controls.characterIsMember(s.character(at: cluster.location - 1)) ||
+                        controls.characterIsMember(s.character(at: cluster.location)) {
+                        let source = storage.string
+                        let end = source.index(after: String.Index(utf16Offset: cluster.location, in: source))
+                        cluster = NSRange(source.index(before: end)..<end, in: source)
+                    }
+                }
+                // NSString can group leading combining marks with the preceding newline.
+                return max(0, cluster.location - base)
             }
             // A trailing CRLF (or a single final character) stays with the
             // preceding part, even when enumerating from within that suffix.
             var n = max(0, min(last, (position - base) / Self.step))
             if reverse, boundary(n) >= position - base { n -= 1 }
             while n < last, boundary(n + 1) <= position - base - (reverse ? 1 : 0) { n += 1 }
+            var edge = boundary(reverse ? n + 1 : n)
             while n >= 0, n <= last {
-                let lo = boundary(n), hi = boundary(n + 1)
+                let next = boundary(reverse ? n : n + 1)
+                let (lo, hi) = reverse ? (next, edge) : (edge, next)
+                edge = next
                 if hi > lo {
                     let part: NSTextParagraph
                     if let existing = group.parts[n] {

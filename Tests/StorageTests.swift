@@ -6,7 +6,6 @@ import Testing
 // Layout-only segments must not leak into the saved text, selections or undo.
 @MainActor
 private func checkElements(_ storage: LeafStorage, _ expected: String) throws {
-    let full = expected as NSString
     let start = storage.documentRange.location
     var ranges = [NSRange]()
     var rendered = ""
@@ -20,7 +19,7 @@ private func checkElements(_ storage: LeafStorage, _ expected: String) throws {
                             length: storage.offset(from: r.location, to: r.endLocation))
         #expect(range.location == ranges.last.map(NSMaxRange) ?? 0)
         #expect(range.length == p.attributedString.length)
-        #expect(range.location == full.rangeOfComposedCharacterSequence(at: range.location).location)
+        #expect(String.Index(utf16Offset: range.location, in: expected).samePosition(in: expected) != nil)
         #expect(storage.offset(from: content.endLocation, to: separator.location) == 0)
         #expect(storage.offset(from: separator.endLocation, to: r.endLocation) == 0)
         rendered += p.attributedString.string
@@ -61,6 +60,23 @@ private func checkElements(_ storage: LeafStorage, _ expected: String) throws {
     let text = "开头\r\n" + String(repeating: emoji, count: 12) + "\r\nlast"
     storage.textStorage?.setAttributedString(NSAttributedString(string: text))
     try checkElements(storage, text)
+}
+
+@Test(arguments: [true, false]) @MainActor func layoutKeepsLeadingMarksAndFormatControls(indexed: Bool) throws {
+    let storage = LeafStorage()
+    // Place the 512-unit cuts inside leading accents, an Arabic prefix and a Devanagari sequence.
+    let source = "a\r\n" + String(repeating: "\u{301}", count: 513)
+        + String(repeating: "x", count: 510) + "\u{600}1"
+        + String(repeating: "x", count: 509) + "क्\u{200C}ष"
+        + String(repeating: "x", count: LeafStorage.threshold)
+    if indexed {
+        let text = source as NSString
+        var lines = LineMap()
+        lines.edit(text, range: NSRange(location: 0, length: text.length), delta: text.length)
+        storage.layoutLines = lines
+    }
+    storage.textStorage?.mutableString.setString(source)
+    try checkElements(storage, source)
 }
 
 @MainActor private final class UndoDelegate: NSObject, NSTextViewDelegate {
