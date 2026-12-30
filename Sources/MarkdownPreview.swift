@@ -140,7 +140,7 @@ final class MarkdownPreview: PreviewPane {
         position.setAccessibilityLabel("前往预览页，当前第 \(index + 1) 页，共 \(count) 页")
         reset.title = "\(Int((size / 18 * 100).rounded()))%"
         reset.setAccessibilityLabel("恢复实际大小，当前 \(reset.title)")
-        glass.isHidden = (split && !paged) || (window?.toolbar?.isVisible == false && !paged)
+        glass.isHidden = !paged && (split || editor?.isInFocusMode == true)
         needsLayout = true
     }
 

@@ -90,6 +90,7 @@ func installMenus(_ documents: Documents) {
     add(view, "实际大小", "scaleText:", "0", cmd, 0)
     add(view, "自动换行", "toggleWrap:", "l", [.option, .command])
     view.addItem(.separator())
+    add(view, "隐藏工具栏", "toggleToolbarShown:", "t", [.option, .command])
     add(view, "自定工具栏…", "runToolbarCustomizationPalette:")
     add(view, "切换全屏", "toggleFullScreen:", "f", [.command, .control])
     let windows = group("窗口")

@@ -21,7 +21,7 @@ class PreviewPane: NSView, NSSplitViewDelegate, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if editor?.markdownPreview?.split == false {
             switch item.action {
-            case #selector(toggleWrap(_:)), #selector(toggleNumbers(_:)), #selector(jumpToLine(_:)): return false
+            case #selector(toggleWrap(_:)), #selector(toggleNumbers(_:)): return false
             default: break
             }
         }

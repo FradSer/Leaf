@@ -34,9 +34,15 @@ private func withFolder(_ body: (URL) async throws -> Void) async throws {
         #expect(LeafDocument.preservesVersions)
         #expect(view.mode.suffix == "md")
         #expect(window.titleVisibility == .visible)
-        #expect(window.toolbarStyle == .expanded)
+        #expect(window.toolbarStyle == .unifiedCompact)
+        #expect(window.representedURL?.lastPathComponent == original.lastPathComponent)
+        // In a compact toolbar AppKit reveals the proxy and menu on hover.
+        #expect(window.standardWindowButton(.documentIconButton) != nil)
+        view.toggleFocusView(nil)
         #expect(window.standardWindowButton(.documentIconButton)?.isHidden == false)
         #expect(window.standardWindowButton(.documentVersionsButton) != nil)
+        view.toggleFocusView(nil)
+        #expect(window.toolbarStyle == .unifiedCompact)
         view.setSelectedRange(NSRange(location: 2, length: 4))
         let target = directory.appendingPathComponent("A draft.swift")
         try FileManager.default.moveItem(at: original, to: target)
@@ -49,6 +55,56 @@ private func withFolder(_ body: (URL) async throws -> Void) async throws {
         #expect(window.title.contains("A draft"))
         #expect(!doc.isDocumentEdited)
     }
+}
+
+@Test @MainActor func toolbarGroupsFollowTheDocumentAndExposeOptionalCommands() throws {
+    let (window, editor) = try openEditor("md", "# Heading")
+    defer { editor.cancelPreview(); window.close() }
+    let toolbar = try #require(window.toolbar)
+    let tools = try #require(toolbar.delegate as? WindowTools)
+    #expect(toolbar.allowsUserCustomization && toolbar.autosavesConfiguration)
+    #expect(toolbar.centeredItemIdentifiers.isEmpty)
+    typealias ID = NSToolbarItem.Identifier
+    let groupID = ID("Leaf.Markdown"), diagramID = ID("Leaf.Diagrams"), jumpID = ID("Leaf.GoToLine")
+    let defaults = tools.toolbarDefaultItemIdentifiers(toolbar)
+    #expect(defaults == [.flexibleSpace, groupID, diagramID, .space, ID("Leaf.Sections"), ID("Leaf.Find")])
+    let allowed = tools.toolbarAllowedItemIdentifiers(toolbar)
+    #expect(allowed.contains(ID("Leaf.Focus")) && allowed.contains(jumpID))
+    let modes = try #require(toolbar.items.first { $0.itemIdentifier == groupID } as? NSToolbarItemGroup)
+    let diagram = try #require(toolbar.items.first { $0.itemIdentifier == diagramID })
+    #expect(!modes.isHidden && modes.subitems.count == 4 && diagram.isHidden)
+    let jump = try #require(tools.toolbar(toolbar, itemForItemIdentifier: jumpID, willBeInsertedIntoToolbar: false))
+    editor.toggleReading(nil)
+    #expect(modes.selectedIndex == 2)
+    jump.validate()
+    #expect(!jump.isEnabled)
+    editor.toggleReading(nil)
+    jump.validate()
+    #expect(jump.isEnabled && modes.selectedIndex == 0)
+    editor.selectMode(Mode.detect(URL(fileURLWithPath: "/tmp/example.swift")))
+    #expect(modes.isHidden && diagram.isHidden)
+    editor.selectMode(Mode.detect(URL(fileURLWithPath: "/tmp/example.mmd")))
+    #expect(modes.isHidden && !diagram.isHidden)
+}
+
+@Test @MainActor func hiddenToolbarAndReadingControlsAreIndependentOfFocus() throws {
+    let (window, editor) = try openEditor("md", "# Title")
+    defer { editor.cancelPreview(); window.close() }
+    let toolbar = try #require(window.toolbar)
+    toolbar.autosavesConfiguration = false
+    toolbar.isVisible = false
+    let frame = window.frame
+    editor.toggleReading(nil)
+    let reader = try #require(editor.markdownPreview)
+    let controls = try #require(reader.subviews.first { $0 is NSGlassEffectView })
+    #expect(!controls.isHidden)
+    editor.toggleFocusView(nil)
+    #expect(controls.isHidden && !toolbar.isVisible)
+    #expect(editor.dismissPreview())
+    #expect(!controls.isHidden && editor.markdownPreview === reader)
+    #expect(window.toolbar === toolbar && !toolbar.isVisible)
+    #expect(window.frame == frame)
+    #expect(editor.dismissPreview() && !toolbar.isVisible)
 }
 
 @Test @MainActor func documentRejectsUnreadableText() async throws {

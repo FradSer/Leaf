@@ -22,6 +22,8 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
     private let findID = NSToolbarItem.Identifier("Leaf.Find")
     private let diagramID = NSToolbarItem.Identifier("Leaf.Diagrams")
     private let modesID = NSToolbarItem.Identifier("Leaf.Markdown")
+    private let focusID = NSToolbarItem.Identifier("Leaf.Focus")
+    private let jumpID = NSToolbarItem.Identifier("Leaf.GoToLine")
     private weak var modeGroup: NSToolbarItemGroup?
     private var returnToReading: Bool?
     private weak var diagramButton: NSToolbarItem?
@@ -30,22 +32,22 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
     private var manualSplit: CGFloat?
     private var markdownSplit: CGFloat?
     private var expandedFrame: (original: NSRect, split: NSRect)?
-    private(set) var isFocused = false
+    private var focusToolbar: NSToolbar?
+    var isFocused: Bool { focusToolbar != nil }
 
     func install(_ editor: LeafEditor, window: NSWindow, root: NSView) {
         self.editor = editor
         self.root = root
         outlineMenu.delegate = self
-        let toolbar = NSToolbar(identifier: NSToolbar.Identifier("Leaf.Toolbar"))
+        // Captures and benchmarks must not read or rewrite the user's toolbar.
+        let standalone = DemoSession.enabled || Benchmark.input != nil
+        let toolbar = NSToolbar(identifier: standalone ? "Leaf.SampleToolbar" : "Leaf.Toolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         toolbar.allowsUserCustomization = true
-        toolbar.autosavesConfiguration = !DemoSession.enabled && Benchmark.input == nil
-        // Keep AppKit's file proxy and document menu in the title row.
-        window.toolbarStyle = .expanded
-        toolbar.centeredItemIdentifiers = [modesID]
+        toolbar.autosavesConfiguration = !standalone
+        window.toolbarStyle = .unifiedCompact
         window.toolbar = toolbar
-        toolbar.isVisible = true
         updateMinimum(window)
         format.addItems(withTitles: Mode.all.map { $0.name })
         format.action = #selector(chooseLanguage(_:))
@@ -301,11 +303,16 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
     }
     func toggleFocus() {
         guard let window = editor?.window else { return }
-        isFocused.toggle()
-        // Hiding the toolbar shrinks some windows by its height. At the
-        // minimum size only the inverse resize succeeds, causing drift.
+        // Focus is temporary and local. Changing isVisible would be saved
+        // as the user's Show/Hide Toolbar choice across launches.
         let frame = window.frame
-        window.toolbar?.isVisible = !isFocused
+        if let focusToolbar {
+            window.toolbar = focusToolbar
+            self.focusToolbar = nil
+        } else {
+            focusToolbar = window.toolbar
+            window.toolbar = nil
+        }
         updateMinimum(window)
         if window.frame != frame && !window.styleMask.contains(.fullScreen) {
             window.setFrame(frame, display: true)
@@ -322,25 +329,16 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         editor?.window?.makeFirstResponder(editor)
     }
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [outlineID, .flexibleSpace, modesID, .flexibleSpace, diagramID, findID]
+        // A document has either a Markdown view switcher or a diagram toggle.
+        // Keep Outline and Find adjacent so AppKit shares their glass.
+        [.flexibleSpace, modesID, diagramID, .space, outlineID, findID]
     }
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar)
+        [modesID, diagramID, outlineID, findID, jumpID, focusID, .space, .flexibleSpace]
     }
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
-        let title: String, symbol: String
-        let item: NSToolbarItem
-        if id == diagramID {
-            title = "图表预览 (⇧⌘V)"
-            symbol = "point.3.connected.trianglepath.dotted"
-            item = NSToolbarItem(itemIdentifier: id)
-            item.target = editor
-            item.action = #selector(LeafEditor.toggleDiagrams(_:))
-            item.isHidden = editor?.mode.diagram == nil
-            item.style = preview == nil ? .plain : .prominent
-            if flag { diagramButton = item }
-        } else if id == modesID {
+        if id == modesID {
             let labels = ["编辑", "并排预览", "阅读", "图表"]
             let symbols = ["pencil", "rectangle.split.2x1", "book", "point.3.connected.trianglepath.dotted"]
             let images = zip(symbols, labels).map { NSImage(systemSymbolName: $0, accessibilityDescription: $1)! }
@@ -348,6 +346,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
                                             labels: labels, target: self, action: #selector(choosePresentation(_:)))
             group.label = "Markdown 视图"
             group.paletteLabel = group.label
+            group.toolTip = "切换 Markdown 视图"
             group.selectedIndex = presentation
             group.isHidden = editor?.mode.style != "md"
             group.autovalidates = false
@@ -355,26 +354,44 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
             for (item, text) in zip(group.subitems, help) { item.toolTip = text }
             if flag { modeGroup = group }
             return group
-        } else if id == findID {
-            title = "查找"
-            symbol = "magnifyingglass"
-            item = NSToolbarItem(itemIdentifier: id)
-            item.target = self
-            item.action = #selector(find(_:))
-        } else if id == outlineID {
+        }
+        let item: NSToolbarItem
+        let title: String, symbol: String, shortcut: String
+        if id == outlineID {
             let drop = NSMenuToolbarItem(itemIdentifier: id)
             drop.menu = outlineMenu
             drop.showsIndicator = false
-            title = "文档大纲"
-            symbol = "list.bullet.indent"
             item = drop
-        } else { return nil }
+            (title, symbol, shortcut) = ("文档大纲", "list.bullet.indent", "")
+        } else {
+            item = NSToolbarItem(itemIdentifier: id)
+            item.target = editor
+            switch id {
+            case diagramID:
+                (title, symbol, shortcut) = ("图表预览", "point.3.connected.trianglepath.dotted", "⇧⌘V")
+                item.action = #selector(LeafEditor.toggleDiagrams(_:))
+                item.isHidden = editor?.mode.diagram == nil
+                item.style = preview == nil ? .plain : .prominent
+                if flag { diagramButton = item }
+            case focusID:
+                (title, symbol, shortcut) = ("专注模式", "viewfinder", "⇧⌘D")
+                item.action = #selector(LeafEditor.toggleFocusView(_:))
+            case jumpID:
+                (title, symbol, shortcut) = ("前往行", "number", "⌘L")
+                item.action = #selector(LeafEditor.jumpToLine(_:))
+            case findID:
+                (title, symbol, shortcut) = ("查找", "magnifyingglass", "⌘F")
+                item.target = self
+                item.action = #selector(find(_:))
+            default: return nil
+            }
+        }
         item.label = title
         item.paletteLabel = title
-        item.toolTip = title
+        item.toolTip = shortcut.isEmpty ? title : "\(title) (\(shortcut))"
         item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
         item.isBordered = true
-        item.autovalidates = false
+        item.autovalidates = id == jumpID
         item.isEnabled = true
         return item
     }

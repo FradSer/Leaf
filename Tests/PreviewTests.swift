@@ -495,7 +495,7 @@ private func deepDocument() -> (source: String, previous: Int, last: Int) {
         editor.setPreviewTheme(Ink.dusk)
         #expect(window.frame == frame)
         editor.toggleFocusView(nil)
-        #expect(window.toolbar?.isVisible == false)
+        #expect(window.toolbar == nil)
         #expect(window.frame == frame)
         #expect(editor.dismissPreview())
         #expect(window.toolbar?.isVisible == true)

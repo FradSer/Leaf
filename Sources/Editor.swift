@@ -40,7 +40,7 @@ final class LeafScroll: NSScrollView {
     }
 }
 
-final class LeafEditor: NSTextView {
+final class LeafEditor: NSTextView, NSToolbarItemValidation {
     private let tools = WindowTools()
     private let documentStorage = LeafStorage()
     private let paragraphs = MarkdownParagraphs()
@@ -50,6 +50,7 @@ final class LeafEditor: NSTextView {
     private var zoomDelta: CGFloat = 0
     private(set) var readingDelta: CGFloat = 0
     var markdownPreview: MarkdownPreview? { tools.markdown }
+    var isInFocusMode: Bool { tools.isFocused }
     private(set) var mode = Mode.all[0]
     private(set) var wraps = true
     private(set) var showsNumbers = false
@@ -386,6 +387,10 @@ final class LeafEditor: NSTextView {
     @objc func toggleReading(_ sender: Any?) { tools.toggleMarkdown(split: false) }
     @objc func toggleDiagrams(_ sender: Any?) { tools.togglePreview() }
     func openDiagram(at offset: Int) { tools.togglePreview(at: offset) }
+    private var canJumpToLine: Bool { lines.available && tools.markdown?.split != false }
+    func validateToolbarItem(_ item: NSToolbarItem) -> Bool {
+        item.action != #selector(jumpToLine(_:)) || canJumpToLine
+    }
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(toggleReading(_:)), #selector(toggleMarkdown(_:)):
@@ -404,7 +409,7 @@ final class LeafEditor: NSTextView {
         case #selector(toggleNumbers(_:)):
             menuItem.state = showsNumbers && lines.available ? .on : .off
             return lines.available
-        case #selector(jumpToLine(_:)): return lines.available
+        case #selector(jumpToLine(_:)): return canJumpToLine
         case #selector(markup(_:)): return isEditable && mode.style == "md" && !hasMarkedText()
         default: return super.validateMenuItem(menuItem)
         }
@@ -573,7 +578,7 @@ final class LeafEditor: NSTextView {
     }
 
     @objc func jumpToLine(_ sender: Any?) {
-        guard let window, lines.available else { NSSound.beep(); return }
+        guard let window, canJumpToLine else { NSSound.beep(); return }
         window.askForPosition("前往行", label: "行号", current: lines.line(at: selectedRange().location) + 1,
                               maximum: lines.count) { [weak self] number in
             guard let self, lines.available, number <= lines.count else { return }
