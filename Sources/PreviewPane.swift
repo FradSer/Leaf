@@ -35,7 +35,8 @@ class PreviewPane: NSView, NSSplitViewDelegate, NSMenuItemValidation {
 
     func startSplit(in split: NSSplitView, userFraction: CGFloat?) {
         self.userFraction = userFraction
-        split.setPosition(divider(in: split), ofDividerAt: 0)
+        // Let the resize delegate set the first width. Calling setPosition
+        // here forces TextKit to lay out an intermediate viewport.
         split.delegate = self
     }
 

@@ -159,14 +159,38 @@ private final class ParagraphCounter: NSObject, NSTextContentStorageDelegate {
     }
 }
 
-@Test @MainActor func diagramsFollowUnindexedMarkdownWithoutLosingSourceOffsets() async throws {
+private func deepDocument() -> (source: String, previous: Int, last: Int) {
     let chart = "~~~mermaid\nflowchart LR\nA --> B\n~~~\n\n"
     let source = chart + String(repeating: "short paragraph\n\n", count: 1_000_000) + chart + chart
+    let last = source.utf16.count - chart.utf16.count
+    return (source, last - chart.utf16.count, last)
+}
+
+@Test @MainActor func markdownSplitAfterDeepJumpBeforeViewportSettles() throws {
+    let (source, offset, _) = deepDocument()
+    let (window, editor) = try openEditor("md", source)
+    defer { editor.cancelPreview(); window.close() }
+    let layout = try #require(editor.textLayoutManager)
+    let storage = try #require(layout.textContentManager as? NSTextContentStorage)
+    let counter = ParagraphCounter()
+    storage.delegate = counter
+    // Start with a real first viewport, then change width in the same event as the jump.
+    window.contentView?.layoutSubtreeIfNeeded()
+    editor.moveToOffset(offset)
+    editor.toggleMarkdown(nil)
+    window.contentView?.layoutSubtreeIfNeeded()
+    let range = try #require(layout.textViewportLayoutController.viewportRange)
+    #expect(editor.selectedRange().location == offset)
+    #expect(storage.offset(from: storage.documentRange.location, to: range.location) <= offset)
+    #expect(storage.offset(from: storage.documentRange.location, to: range.endLocation) > offset)
+    #expect(counter.count > 0 && counter.count < 5_000)
+}
+
+@Test @MainActor func diagramsFollowUnindexedMarkdownWithoutLosingSourceOffsets() async throws {
+    let (source, previous, last) = deepDocument()
     let (window, editor) = try openEditor("md", source)
     defer { editor.cancelPreview(); window.close() }
     let end = source.utf16.count
-    let last = end - chart.utf16.count
-    let previous = last - chart.utf16.count
     #expect(!editor.lines.available)
     try #require(editor.textContainer?.size.height == .greatestFiniteMagnitude)
     let counter = ParagraphCounter()

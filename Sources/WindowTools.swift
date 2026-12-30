@@ -116,6 +116,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         updateButtons()
         editor.updatePreviewLayout()
         editor.window?.contentView?.layoutSubtreeIfNeeded()
+        resetEstimatedHeight(editor)
         if let offset {
             editor.moveToOffset(offset, alignTop: true)
             editor.window?.makeFirstResponder(pane)
@@ -123,9 +124,8 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
     }
     private func showSplit(_ pane: PreviewPane, fraction: CGFloat?) {
         guard let root, let editor, let window = editor.window else { return }
-        // NSSplitView.setPosition forces an intermediate layout. A deep,
-        // estimated scroll offset at the old width can walk millions of rows.
-        // Both callers reveal the source location after the final width is set.
+        // Avoid reusing the old width's estimated scroll offset during
+        // resize. Both callers reveal the source after the split settles.
         if editor.visibleRect.minY > 0 {
             if editor.lines.available { editor.textLayoutManager?.textViewportLayoutController.layoutViewport() }
             else { editor.scroll(.zero) }
@@ -166,11 +166,12 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         }
         window.makeFirstResponder(editor)
     }
-    // A width change can leave TextKit with one visible screen as its
-    // estimate for the entire document. Invalidate before a distant seek.
+    // A width change can leave TextKit with a one-screen height estimate.
+    // Lay out the new viewport before asking it to reveal a distant caret.
     private func resetEstimatedHeight(_ editor: LeafEditor) {
         if !editor.lines.available, let lm = editor.textLayoutManager, let store = lm.textContentManager {
             lm.invalidateLayout(for: store.documentRange)
+            lm.textViewportLayoutController.layoutViewport()
         }
     }
     private func closePreview() {
