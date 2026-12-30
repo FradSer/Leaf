@@ -39,6 +39,11 @@ final class LeafStorage: NSTextContentStorage {
     private var largeParagraph: Paragraph?
     private var indexedGroups = [Int: Group]()
 
+    private var viewportStart: Int {
+        guard let viewport = textLayoutManagers.first?.textViewportLayoutController.viewportRange else { return 0 }
+        return offset(from: documentRange.location, to: viewport.location)
+    }
+
     override func processEditing(for storage: NSTextStorage, edited mask: NSTextStorageEditActions,
         range: NSRange, changeInLength delta: Int, invalidatedRange: NSRange) {
         // Reuse a long line after typing or deleting within its content.
@@ -66,8 +71,8 @@ final class LeafStorage: NSTextContentStorage {
         // Only extend layout invalidation. Expanding the edited character range
         // would also move the insertion point and break undo coalescing.
         if mask.contains(.editedCharacters), let markdown = delegate as? MarkdownParagraphs,
-           markdown.invalidate(in: storage.mutableString, range: range, delta: delta) {
-            let end = min(storage.length, NSMaxRange(range) + 32_768)
+           markdown.invalidate(in: storage.mutableString, range: range, delta: delta, viewportStart: viewportStart) {
+            let end = min(storage.length, NSMaxRange(range) + MarkdownParagraphs.lookBehind)
             invalid = NSUnionRange(invalid, NSRange(location: range.location, length: end - range.location))
         }
         var start = 0

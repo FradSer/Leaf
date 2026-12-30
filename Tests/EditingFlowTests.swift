@@ -156,6 +156,30 @@ import Testing
     }
 }
 
+@Test @MainActor func distantUndoDoesNotExpandMarkdownLayout() {
+    let padding = String(repeating: "Note\n", count: 10_000)
+    let text = NSMutableString(string: padding + "~~~sh\n# comment\n~~~\n# Heading\n" + padding)
+    let paragraphs = MarkdownParagraphs()
+    let comment = text.range(of: "# comment").location
+    let fence = text.range(of: "~~~sh")
+    let inserted = NSRange(location: fence.location - 1, length: 1)
+    text.insert("x", at: inserted.location)
+    let wasLiteral = paragraphs.isLiteral(comment + 1, in: text)
+    #expect(wasLiteral)
+    text.deleteCharacters(in: inserted)
+    let distant = paragraphs.invalidate(in: text, range: NSRange(location: inserted.location, length: 0),
+                                       delta: -1, viewportStart: text.length - 100)
+    #expect(!distant)
+    let literal = paragraphs.isLiteral(comment, in: text)
+    #expect(literal)
+    text.deleteCharacters(in: fence)
+    let nearby = paragraphs.invalidate(in: text, range: NSRange(location: fence.location, length: 0),
+                                      delta: -fence.length, viewportStart: comment)
+    #expect(nearby)
+    let restyled = paragraphs.isLiteral(comment - fence.length, in: text)
+    #expect(!restyled)
+}
+
 @Test @MainActor func markdownTypingAndUndoStayLocalBesideAFence() throws {
     let sample = "## Input\n\n~~~sh\n# edit\n~~~\n\nHello\n\n"
     let (window, editor) = try openEditor("md", sample)

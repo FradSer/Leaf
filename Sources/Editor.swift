@@ -689,17 +689,25 @@ final class LeafEditor: NSTextView {
 // Vend styled paragraphs to TextKit 2, leaving the editable UTF-8 source,
 // marked text and undo history untouched.
 final class MarkdownParagraphs: NSObject, NSTextContentStorageDelegate {
+    static let lookBehind = 32_768
     private var checked = NSRange()
     private var spans = MarkdownFence.Spans()
 
     func reset() { checked = NSRange() }
 
     // A fence edit can restyle later paragraphs that TextKit otherwise reuses.
-    func invalidate(in text: NSString, range: NSRange, delta: Int) -> Bool {
+    func invalidate(in text: NSString, range: NSRange, delta: Int, viewportStart: Int) -> Bool {
         guard checked.length > 0, range.location <= NSMaxRange(checked) else { return false }
+        let oldEnd = NSMaxRange(range) - delta
+        // The last scanned heading can be pages above the viewport. Expanding
+        // a distant undo's invalidation can restart TextKit layout at line 1.
+        if oldEnd < viewportStart - Self.lookBehind {
+            reset()
+            return false
+        }
         guard range.location >= checked.location, range.length < 16_384,
-              NSMaxRange(range) <= text.length, NSMaxRange(range) - delta <= NSMaxRange(checked),
-              !spans.boundaries.intersects(integersIn: range.location...(NSMaxRange(range) - delta))
+              NSMaxRange(range) <= text.length, oldEnd <= NSMaxRange(checked),
+              !spans.boundaries.intersects(integersIn: range.location...oldEnd)
         else { reset(); return true }
         let start = max(0, range.location - 128)
         let end = min(text.length, NSMaxRange(range) + 128)
@@ -721,7 +729,7 @@ final class MarkdownParagraphs: NSObject, NSTextContentStorageDelegate {
         guard offset > 0, offset < text.length else { return false }
         if !NSLocationInRange(offset, checked) {
             // Bound work after a distant jump, and share it across visible rows.
-            let start = max(0, offset - 32_768)
+            let start = max(0, offset - Self.lookBehind)
             let end = min(text.length, offset + 16_384)
             let sample = text.substring(with: NSRange(location: start, length: end - start))
             spans = MarkdownFence.literalText(in: sample, offset: start)
