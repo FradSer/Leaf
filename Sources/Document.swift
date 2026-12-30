@@ -1,4 +1,5 @@
 import AppKit
+import simd
 import Synchronization
 
 // 只读普通文件，拒绝不能无损解码的内容。保留原始 UTF-8 BOM 和已有换行。
@@ -15,17 +16,37 @@ struct Source {
         var bits: UInt8 = 0
         let decoded = data.withUnsafeBytes { bytes -> String? in
             var start = prefix ? 3 : 0
-            for i in start..<bytes.count {
+            func recordBreak(_ first: Int, _ last: Int) {
+                if ending == nil {
+                    ending = bytes[first] == 10 ? "\n" : (first + 1 < bytes.count && bytes[first + 1] == 10 ? "\r\n" : "\r")
+                }
+                longest = max(longest, first - start)
+                start = last + 1
+            }
+
+            // Only lines crossing a block boundary can exceed either length threshold.
+            let lanes = SIMD16<UInt8>(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15)
+            var combined = SIMD16<UInt8>.zero
+            var offset = start
+            while offset <= bytes.count - 16 {
+                let chunk = bytes.loadUnaligned(fromByteOffset: offset, as: SIMD16<UInt8>.self)
+                guard simd_reduce_min(chunk) > 0 else { return nil }
+                combined |= chunk
+                // XOR yields zero on LF or CR. Expand each match to an all-ones byte.
+                let difference = simd_min(chunk ^ 10, chunk ^ 13)
+                if simd_reduce_min(difference) == 0 {
+                    let mask = simd_min(difference, SIMD16(repeating: 1)) &- 1
+                    recordBreak(offset + Int(simd_reduce_min(lanes | ~mask)),
+                                offset + Int(simd_reduce_max(lanes & mask)))
+                }
+                offset += 16
+            }
+            bits = simd_reduce_max(combined)
+            for i in offset..<bytes.count {
                 let byte = bytes[i]
                 guard byte != 0 else { return nil }
                 bits |= byte
-                if byte == 10 || byte == 13 {
-                    if ending == nil {
-                        ending = byte == 10 ? "\n" : (i + 1 < bytes.count && bytes[i + 1] == 10 ? "\r\n" : "\r")
-                    }
-                    longest = max(longest, i - start)
-                    start = i + 1
-                }
+                if byte == 10 || byte == 13 { recordBreak(i, i) }
             }
             longest = max(longest, bytes.count - start)
             return String(validating: bytes.dropFirst(prefix ? 3 : 0), as: UTF8.self)

@@ -157,6 +157,34 @@ private func checkElements(_ storage: LeafStorage, _ expected: String) throws {
     #expect(!many.hasLongLines)
 }
 
+@Test func byteScanKeepsLineBreaksAcrossVectors() throws {
+    for n in 0..<32 {
+        let prefix = String(repeating: "a", count: n)
+        for ending in ["\r\n", "\r", "\n"] {
+            let text = prefix + ending + "x\r\n\n\r" + String(repeating: "中", count: 12)
+            let source = try Source(Data(("\u{feff}" + text).utf8))
+            #expect(source.newline == ending)
+            #expect(source.bom && source.text.utf8.elementsEqual(text.utf8))
+        }
+        var bytes = Data(repeating: 65, count: 33)
+        bytes[n] = 0
+        #expect(throws: Error.self) { try Source(bytes) }
+        bytes[n] = 0xFF
+        #expect(throws: Error.self) { try Source(bytes) }
+    }
+}
+
+@Test func byteScanKeepsLongLineThresholds() throws {
+    for length in [LeafStorage.threshold, 4 * 1024 * 1024] {
+        for extra in [0, 1] {
+            let text = "\nA\r\n短\n" + String(repeating: "a", count: length + extra) + "\r\nB\n"
+            let source = try Source(Data(text.utf8))
+            #expect(source.hasLongLines == (length + extra > LeafStorage.threshold))
+            #expect(source.usePages == (length + extra > 4 * 1024 * 1024))
+        }
+    }
+}
+
 @Test @MainActor func accentedAnchorAndWrapToggle() throws {
     let storage = LeafStorage()
     let text = "a\n" + String(repeating: "z", count: 510) + "e\u{301}\u{301}" + String(repeating: "X", count: 16_893)
