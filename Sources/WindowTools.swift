@@ -40,7 +40,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         self.root = root
         outlineMenu.delegate = self
         // Captures and benchmarks must not read or rewrite the user's toolbar.
-        let standalone = DemoSession.enabled || Benchmark.input != nil
+        let standalone = editor.previewInk != nil || Benchmark.input != nil
         let toolbar = NSToolbar(identifier: standalone ? "Leaf.SampleToolbar" : "Leaf.Toolbar")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly

@@ -35,6 +35,8 @@ private func withFolder(_ body: (URL) async throws -> Void) async throws {
         #expect(view.mode.suffix == "md")
         #expect(window.titleVisibility == .visible)
         #expect(window.toolbarStyle == .unifiedCompact)
+        let toolbar = try #require(window.toolbar)
+        #expect(toolbar.identifier == "Leaf.Toolbar" && toolbar.autosavesConfiguration)
         #expect(window.representedURL?.lastPathComponent == original.lastPathComponent)
         // In a compact toolbar AppKit reveals the proxy and menu on hover.
         #expect(window.standardWindowButton(.documentIconButton) != nil)
@@ -62,7 +64,8 @@ private func withFolder(_ body: (URL) async throws -> Void) async throws {
     defer { editor.cancelPreview(); window.close() }
     let toolbar = try #require(window.toolbar)
     let tools = try #require(toolbar.delegate as? WindowTools)
-    #expect(toolbar.allowsUserCustomization && toolbar.autosavesConfiguration)
+    #expect(toolbar.allowsUserCustomization && !toolbar.autosavesConfiguration)
+    #expect(toolbar.identifier == "Leaf.SampleToolbar")
     #expect(toolbar.centeredItemIdentifiers.isEmpty)
     typealias ID = NSToolbarItem.Identifier
     let groupID = ID("Leaf.Markdown"), diagramID = ID("Leaf.Diagrams"), jumpID = ID("Leaf.GoToLine")

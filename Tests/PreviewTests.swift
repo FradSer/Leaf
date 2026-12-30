@@ -494,11 +494,12 @@ private func deepDocument() -> (source: String, previous: Int, last: Int) {
         #expect(frame.size == window.minSize)
         editor.setPreviewTheme(Ink.dusk)
         #expect(window.frame == frame)
+        let wasVisible = try #require(window.toolbar).isVisible
         editor.toggleFocusView(nil)
         #expect(window.toolbar == nil)
         #expect(window.frame == frame)
         #expect(editor.dismissPreview())
-        #expect(window.toolbar?.isVisible == true)
+        #expect(window.toolbar?.isVisible == wasVisible)
         editor.setPreviewTheme(Ink.dawn)
         #expect(window.frame == frame)
         if split { #expect(editor.dismissPreview()) }
