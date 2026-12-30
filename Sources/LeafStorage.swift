@@ -63,6 +63,13 @@ final class LeafStorage: NSTextContentStorage {
         // elements and their geometry together. Include the preceding code
         // unit because an edit may form or split a CRLF pair.
         var invalid = invalidatedRange
+        // Only extend layout invalidation. Expanding the edited character range
+        // would also move the insertion point and break undo coalescing.
+        if mask.contains(.editedCharacters), let markdown = delegate as? MarkdownParagraphs,
+           markdown.invalidate(in: storage.mutableString, range: range, delta: delta) {
+            let end = min(storage.length, NSMaxRange(range) + 32_768)
+            invalid = NSUnionRange(invalid, NSRange(location: range.location, length: end - range.location))
+        }
         var start = 0
         if mask.contains(.editedCharacters), !indexedGroups.isEmpty {
             let first = min(range.location, invalidatedRange.location)

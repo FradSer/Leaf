@@ -13,8 +13,10 @@ final class SourceScroll: NSScrollView {
 final class LeafEditor: NSTextView {
     private let tools = WindowTools()
     private let documentStorage = LeafStorage()
+    private let paragraphs = MarkdownParagraphs()
     private var lexer: Lexer?
     private var hasLongLines = false
+    private var manuallyUnwrapped = false
     private var zoomDelta: CGFloat = 0
     private(set) var readingDelta: CGFloat = 0
     var markdownPreview: MarkdownPreview? { tools.markdown }
@@ -238,11 +240,13 @@ final class LeafEditor: NSTextView {
     }
     func selectMode(_ index: Int) {
         guard Mode.all.indices.contains(index) else { return }
+        paragraphs.reset()
         mode = Mode.all[index]
         (textLayoutManager?.textContentManager as? NSTextContentStorage)?.delegate =
-            mode.style == "md" ? MarkdownParagraphs.shared : nil
+            mode.style == "md" ? paragraphs : nil
         tools.setMode(index)
         lexer = Lexer(mode)
+        manuallyUnwrapped = false
         showsNumbers = !mode.writing
         applyFont()
         syncLineNumbers()
@@ -340,7 +344,7 @@ final class LeafEditor: NSTextView {
             menuItem.state = showsNumbers && lines.available ? .on : .off
             return lines.available
         case #selector(jumpToLine(_:)): return lines.available
-        case #selector(markup(_:)): return mode.style == "md" && !hasMarkedText()
+        case #selector(markup(_:)): return isEditable && mode.style == "md" && !hasMarkedText()
         default: return super.validateMenuItem(menuItem)
         }
     }
@@ -349,7 +353,54 @@ final class LeafEditor: NSTextView {
         syncLineNumbers()
         needsDisplay = true
     }
-    @objc func toggleWrap(_ sender: Any?) { wrap(!wraps) }
+    @objc func toggleWrap(_ sender: Any?) {
+        manuallyUnwrapped = wraps
+        wrap(!wraps)
+    }
+
+    // Switch before TextKit sizes an unwrapped pasted line. The two surviving
+    // ends matter too, e.g. when Backspace removes the only newline.
+    override func shouldChangeText(inRanges ranges: [NSValue], replacementStrings strings: [String]?) -> Bool {
+        guard super.shouldChangeText(inRanges: ranges, replacementStrings: strings) else { return false }
+        if !hasLongLines, let strings {
+            for (range, string) in zip(ranges, strings) where createsLongLine(range.rangeValue, string) {
+                hasLongLines = true
+                if !wraps && !manuallyUnwrapped { wrap(true) }
+                break
+            }
+        }
+        return true
+    }
+
+    private func createsLongLine(_ range: NSRange, _ replacement: String) -> Bool {
+        let limit = LeafStorage.threshold
+        let bytes = replacement.utf8
+        // Each UTF-16 unit can encode at most three UTF-8 bytes.
+        guard 3 * (lines.length - range.length) + bytes.count > limit,
+              let text = textStorage?.mutableString else { return false }
+        let end = NSMaxRange(range)
+        var left = 0, right = 0
+        if lines.available {
+            left = lines.start(lines.line(at: range.location))
+            let row = lines.line(at: end)
+            right = row < lines.ends.count ? lines.ends[row] : lines.length
+            if right > end, right < lines.length, text.character(at: right - 1) == 13 { right -= 1 }
+        } else {
+            text.getLineStart(&left, end: nil, contentsEnd: nil, for: NSRange(location: range.location, length: 0))
+            text.getLineStart(nil, end: nil, contentsEnd: &right, for: NSRange(location: end, length: 0))
+        }
+        guard (range.location - left + right - end) * 3 + bytes.count > limit else { return false }
+        func byteCount(_ start: Int, _ stop: Int) -> Int {
+            guard stop > start else { return 0 }
+            return text.substring(with: NSRange(location: start, length: stop - start)).utf8.count
+        }
+        var length = byteCount(left, range.location)
+        for byte in bytes {
+            length = byte == 13 || byte == 10 ? 0 : length + 1
+            if length > limit { return true }
+        }
+        return length + byteCount(end, right) > limit
+    }
     private func wrap(_ flag: Bool) {
         guard let scroll = enclosingScrollView, let container = textContainer else { return }
         wraps = flag
@@ -469,7 +520,7 @@ final class LeafEditor: NSTextView {
         }
     }
     override func insertNewline(_ sender: Any?) {
-        guard !hasMarkedText(), selectedRanges.count == 1, let text = textStorage?.mutableString else {
+        guard !hasMarkedText(), let text = textStorage?.mutableString else {
             return super.insertNewline(sender)
         }
         let selection = selectedRange()
@@ -489,13 +540,60 @@ final class LeafEditor: NSTextView {
         insertText(insertion, replacementRange: selection)
     }
     @objc func markup(_ sender: NSMenuItem) {
-        guard !hasMarkedText(), let storage = textStorage else { return }
-        let r = selectedRange()
-        let token = sender.tag == 1 ? "**" : (sender.tag == 2 ? "*" : "\u{60}")
-        let part = storage.mutableString.substring(with: r)
-        insertText(token + part + token, replacementRange: r)
-        let next = NSRange(location: r.location + token.utf16.count, length: r.length)
-        if NSMaxRange(next) <= storage.length { setSelectedRange(next) }
+        guard isEditable, mode.style == "md", !hasMarkedText(), let storage = textStorage else { return }
+        let text = storage.mutableString
+        var ranges = [NSValue](), replacements = [String](), selections = [NSValue]()
+        var delta = 0
+        for selection in selectedRanges {
+            let r = selection.rangeValue
+            let part = text.substring(with: r)
+            let marker = Self.delimiters(sender.tag, for: part)
+            let width = marker.left.utf16.count
+            func surrounded(by left: String, _ right: String) -> Bool {
+                let n = left.utf16.count
+                guard r.location >= n, NSMaxRange(r) + n <= text.length else { return false }
+                return text.substring(with: NSRange(location: r.location - n, length: n)) == left &&
+                    text.substring(with: NSRange(location: NSMaxRange(r), length: n)) == right
+            }
+            // A pair of bold delimiters alone is not a pair of italic delimiters.
+            let remove = surrounded(by: marker.left, marker.right) &&
+                (sender.tag != 2 || !surrounded(by: "**", "**") || surrounded(by: "***", "***"))
+            let shift = remove ? -width : width
+            let range = remove ? NSRange(location: r.location - width, length: r.length + 2 * width) : r
+            // Two selections must never consume the same delimiter.
+            if let last = ranges.last, NSMaxRange(last.rangeValue) > range.location { NSSound.beep(); return }
+            ranges.append(NSValue(range: range))
+            replacements.append(remove ? part : marker.left + part + marker.right)
+            selections.append(NSValue(range: NSRange(location: r.location + delta + shift, length: r.length)))
+            delta += 2 * shift
+        }
+        guard shouldChangeText(inRanges: ranges, replacementStrings: replacements) else { return }
+        let attributes = typingAttributes
+        storage.beginEditing()
+        for i in ranges.indices.reversed() {
+            let value = NSAttributedString(string: replacements[i], attributes: attributes)
+            storage.replaceCharacters(in: ranges[i].rangeValue, with: value)
+        }
+        storage.endEditing()
+        selectedRanges = selections
+        didChangeText()
+    }
+
+    private static func delimiters(_ tag: Int, for part: String) -> (left: String, right: String) {
+        if tag == 1 { return ("**", "**") }
+        if tag == 2 { return ("*", "*") }
+        // CommonMark code spans require a longer run than any in the contents.
+        var run = 0, longest = 0
+        for byte in part.utf8 {
+            run = byte == 96 ? run + 1 : 0
+            longest = max(longest, run)
+        }
+        let ticks = String(repeating: "`", count: longest + 1)
+        if part.utf8.first == 96 || part.utf8.last == 96 ||
+            (part.hasPrefix(" ") && part.hasSuffix(" ") && part.contains(where: { $0 != " " })) {
+            return (ticks + " ", " " + ticks)
+        }
+        return (ticks, ticks)
     }
     // Composition can end without replacing the marked characters.
     override func unmarkText() {
@@ -562,7 +660,10 @@ final class LeafEditor: NSTextView {
         let text = paragraph.attributedString.string
         let palette = ink.colors
         let kind = mode.style == "md" ? tools.preview?.kind(at: start) : nil
-        for hit in lexer.scan(text, diagram: kind) {
+        let hits = lexer.scan(text, diagram: kind)
+        if mode.style == "md", kind == nil, !hits.isEmpty, let source = textStorage?.mutableString,
+           paragraphs.isLiteral(start, in: source) { return }
+        for hit in hits {
             guard let a = content.location(range.location, offsetBy: hit.range.location),
                   let b = content.location(a, offsetBy: hit.range.length),
                   let span = NSTextRange(location: a, end: b) else { continue }
@@ -573,8 +674,49 @@ final class LeafEditor: NSTextView {
 
 // Vend styled paragraphs to TextKit 2, leaving the editable UTF-8 source,
 // marked text and undo history untouched.
-private final class MarkdownParagraphs: NSObject, NSTextContentStorageDelegate, Sendable {
-    static let shared = MarkdownParagraphs()
+final class MarkdownParagraphs: NSObject, NSTextContentStorageDelegate {
+    private var checked = NSRange()
+    private var spans = MarkdownFence.Spans()
+
+    func reset() { checked = NSRange() }
+
+    // A fence edit can restyle later paragraphs that TextKit otherwise reuses.
+    func invalidate(in text: NSString, range: NSRange, delta: Int) -> Bool {
+        guard checked.length > 0, range.location <= NSMaxRange(checked) else { return false }
+        guard range.location >= checked.location, range.length < 16_384,
+              NSMaxRange(range) <= text.length, NSMaxRange(range) - delta <= NSMaxRange(checked),
+              !spans.boundaries.intersects(integersIn: range.location...(NSMaxRange(range) - delta))
+        else { reset(); return true }
+        let start = max(0, range.location - 128)
+        let end = min(text.length, NSMaxRange(range) + 128)
+        let sample = text.substring(with: NSRange(location: start, length: end - start)) as NSString
+        let length = min(range.length + 1, end - range.location)
+        let line = sample.lineRange(for: NSRange(location: range.location - start, length: length))
+        if sample.range(of: "```", options: .literal, range: line).location != NSNotFound ||
+            sample.range(of: "~~~", options: .literal, range: line).location != NSNotFound {
+            reset()
+            return true
+        }
+        // Ordinary typing only shifts cached positions, even in fence-heavy files.
+        checked.length += delta
+        spans.shift(range, by: delta)
+        return false
+    }
+
+    func isLiteral(_ offset: Int, in text: NSString) -> Bool {
+        guard offset > 0, offset < text.length else { return false }
+        if !NSLocationInRange(offset, checked) {
+            // Bound work after a distant jump, and share it across visible rows.
+            let start = max(0, offset - 32_768)
+            let end = min(text.length, offset + 16_384)
+            let sample = text.substring(with: NSRange(location: start, length: end - start))
+            spans = MarkdownFence.literalText(in: sample, offset: start)
+            let first = start == 0 ? 0 : offset
+            checked = NSRange(location: first, length: end - first)
+        }
+        return spans.bodies.contains(offset)
+    }
+
     func textContentStorage(_ content: NSTextContentStorage, textParagraphWith range: NSRange) -> NSTextParagraph? {
         guard range.length >= 3, range.length <= 8192,
               let storage = content.textStorage else { return nil }
@@ -584,7 +726,8 @@ private final class MarkdownParagraphs: NSObject, NSTextContentStorageDelegate, 
         let mark = p
         while p < NSMaxRange(range), p - mark < 6, text.character(at: p) == 35 { p += 1 }
         let level = p - mark
-        guard level > 0, p < NSMaxRange(range), [9, 32].contains(text.character(at: p)) else { return nil }
+        guard level > 0, p < NSMaxRange(range), [9, 32].contains(text.character(at: p)),
+              !isLiteral(range.location, in: text) else { return nil }
         let heading = NSMutableAttributedString(attributedString: storage.attributedSubstring(from: range))
         let base = (heading.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize ?? 18
         let size = base * (level == 1 ? 1.48 : level == 2 ? 1.2 : 1.06)

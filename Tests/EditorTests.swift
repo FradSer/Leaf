@@ -386,3 +386,113 @@ private final class LayoutCounter: NSObject, NSTextLayoutManagerDelegate {
     #expect(sizes[0] > sizes[1] && sizes[1] > 18)
     #expect(editor.string.utf8.elementsEqual(text.utf8))
 }
+
+@Test @MainActor func pastingOrJoiningLongLinesUsesBoundedLayout() throws {
+    let segment = String(repeating: "x", count: 8_193)
+    let board = NSPasteboard.withUniqueName()
+    defer { board.releaseGlobally() }
+    for sample in [segment + segment, String(repeating: "中文", count: 4096)] {
+        let original = "{}\r\n"
+        let (window, editor) = try openEditor("json", original)
+        defer { window.close() }
+        window.makeFirstResponder(editor)
+        let doc = LeafDocument()
+        editor.delegate = doc
+        let undo = try #require(editor.undoManager)
+        undo.groupsByEvent = false
+        editor.moveToOffset(1)
+        board.clearContents()
+        board.setString(sample, forType: .string)
+        undo.beginUndoGrouping()
+        #expect(editor.readSelection(from: board, type: .string))
+        editor.breakUndoCoalescing()
+        undo.endUndoGrouping()
+        #expect(editor.wraps)
+        #expect(editor.selectedRange().location == 1 + sample.utf16.count)
+        #expect(editor.string.utf8.elementsEqual(("{" + sample + "}\r\n").utf8))
+        undo.undo()
+        #expect(editor.string.utf8.elementsEqual(original.utf8))
+        undo.redo()
+        #expect(editor.string.utf8.elementsEqual(("{" + sample + "}\r\n").utf8))
+        withExtendedLifetime(doc) {}
+    }
+
+    let rows = segment + "\r\n" + segment
+    let (window, editor) = try openEditor("json", rows)
+    defer { window.close() }
+    #expect(!editor.wraps)
+    editor.insertText("", replacementRange: NSRange(location: segment.utf16.count, length: 2))
+    #expect(editor.wraps)
+    #expect(editor.string.utf8.elementsEqual((segment + segment).utf8))
+}
+
+@Test @MainActor func manyShortLinesAndExplicitWrapChoice() throws {
+    let (window, editor) = try openEditor("json", "")
+    defer { window.close() }
+    editor.insertText(String(repeating: "42,\n", count: 5000), replacementRange: editor.selectedRange())
+    #expect(!editor.wraps)
+    editor.toggleWrap(nil)
+    editor.toggleWrap(nil)
+    editor.insertText(String(repeating: "a", count: 17_000), replacementRange: editor.selectedRange())
+    #expect(!editor.wraps)
+}
+
+@Test @MainActor func wrapThresholdIncludesUTF8OnBothSidesOfTheEdit() throws {
+    let cjk = String(repeating: "叶", count: 2800)
+    let (first, editor) = try openEditor("swift", cjk + "\r\n" + cjk)
+    defer { first.close() }
+    editor.insertText("", replacementRange: NSRange(location: cjk.utf16.count, length: 2))
+    #expect(editor.wraps)
+    let ascii = String(repeating: "q", count: LeafStorage.threshold)
+    let (second, code) = try openEditor("swift", ascii + "\r\n")
+    defer { second.close() }
+    code.insertText("x", replacementRange: NSRange(location: 0, length: 1))
+    #expect(!code.wraps)
+    code.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+    #expect(code.wraps)
+}
+
+@Test @MainActor func pastedLineSpansUnindexedDocument() throws {
+    let row = String(repeating: "x", count: 8500)
+    let long = String(repeating: "let x = 10\n", count: 1_530_000) + row + "\r\n" + row
+    let (window, editor) = try openEditor("swift", long)
+    defer { window.close() }
+    try #require(!editor.lines.available && !editor.wraps)
+    let position = editor.lines.length - row.utf16.count - 2
+    editor.moveToOffset(position)
+    editor.insertText("", replacementRange: NSRange(location: position, length: 2))
+    #expect(editor.wraps)
+    #expect(editor.lines.length == long.utf16.count - 2)
+}
+
+@Test @MainActor func literalHeadingsFollowTheSurroundingFence() throws {
+    let source = "# Real\r\n~~~~sh\r\n# literal\r\n~~~\r\n# also literal\r\n~~~~\r\n# Last\r\n"
+    let (window, editor) = try openEditor("md", source)
+    defer { window.close() }
+    let layout = try #require(editor.textLayoutManager)
+    let storage = try #require(layout.textContentManager)
+    let normal = try #require(editor.font).pointSize
+    func styled() -> [Bool] {
+        var result = [Bool]()
+        layout.textViewportLayoutController.layoutViewport()
+        _ = storage.enumerateTextElements(from: nil) { element in
+            if let t = (element as? NSTextParagraph)?.attributedString, t.string.hasPrefix("#"),
+               let font = t.attribute(.font, at: 0, effectiveRange: nil) as? NSFont {
+                result.append(font.pointSize > normal)
+            }
+            return true
+        }
+        return result
+    }
+    let point = (source as NSString).range(of: "# literal").location
+    #expect(styled() == [true, false, false, true])
+    #expect(foreground(layout, at: point) == editor.ink.colors[1])
+    let open = (source as NSString).range(of: "~~~~sh")
+    editor.insertText("normal", replacementRange: open)
+    #expect(styled() == [true, true, false, true])
+    #expect(foreground(layout, at: point) == editor.ink.colors[3])
+    editor.insertText("~~~~sh", replacementRange: open)
+    #expect(styled() == [true, false, false, true])
+    #expect(foreground(layout, at: point) == editor.ink.colors[1])
+    #expect(editor.string.utf8.elementsEqual(source.utf8))
+}

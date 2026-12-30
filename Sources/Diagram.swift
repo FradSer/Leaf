@@ -58,6 +58,42 @@ struct MarkdownFence: Sendable {
         marker == opening.marker && width >= opening.width && quotes == opening.quotes &&
             listIndent == 0 && indent >= opening.listIndent && indent <= opening.listIndent + 3 && info.isEmpty
     }
+
+    // Source typography needs literal lines too, including an unfinished example.
+    struct Spans {
+        var bodies = IndexSet()
+        var boundaries = IndexSet()
+
+        mutating func shift(_ range: NSRange, by delta: Int) {
+            guard delta != 0 else { return }
+            let end = NSMaxRange(range) - delta
+            let inside = bodies.contains(range.location)
+            boundaries.shift(startingAt: end, by: delta)
+            bodies.shift(startingAt: end, by: delta)
+            if inside && delta > 0 { bodies.insert(integersIn: end..<(end + delta)) }
+        }
+    }
+    static func literalText(in sample: String, offset: Int) -> Spans {
+        var result = Spans()
+        let text = sample as NSString
+        guard text.range(of: "```", options: .literal).location != NSNotFound ||
+              text.range(of: "~~~", options: .literal).location != NSNotFound else { return result }
+        var open: (fence: Self, start: Int)?
+        pattern.enumerateMatches(in: sample, range: NSRange(location: 0, length: text.length)) { hit, _, _ in
+            guard let hit, offset == 0 || hit.range.location > 0,
+                  let fence = Self(hit, in: text, opening: open?.fence) else { return }
+            result.boundaries.insert(integersIn: (offset + hit.range.location)...(offset + NSMaxRange(hit.range)))
+            if let previous = open {
+                guard fence.closes(previous.fence) else { return }
+                result.bodies.insert(integersIn: previous.start..<(offset + hit.range.location))
+                open = nil
+            } else {
+                open = (fence, offset + NSMaxRange(hit.range))
+            }
+        }
+        if let open { result.bodies.insert(integersIn: open.start..<(offset + text.length)) }
+        return result
+    }
 }
 
 struct DiagramBlock: Sendable, Equatable {
