@@ -31,7 +31,7 @@ Use -- before filenames beginning with a dash.
             -*) fail "Unknown option $file. Use -- before filenames beginning with a dash." ;;
         esac
     fi
-    [[ -f $file ]] || fail "Expected an existing regular file — $file"
+    [[ -f $file && -r $file ]] || fail "Expected a readable regular file — $file"
     files+=("${file:P}")
 done
 exec /usr/bin/open "${flags[@]}" -a "$app" "${files[@]}"

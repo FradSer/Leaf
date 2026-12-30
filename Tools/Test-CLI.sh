@@ -5,7 +5,7 @@ sourceCLI=${0:P:h:h}/SharedSupport/bin/leaf
 [[ -x $sourceCLI ]]
 work=$(/usr/bin/mktemp -d "${TMPDIR:-/tmp}/leaf-cli.XXXXXXXX")
 work=${work:P}
-trap '/bin/rm -r -- "$work"' EXIT
+trap '/bin/rm -r -- "$work" </dev/null' EXIT
 cd -- "$work"
 app="$work/Renamed 叶.app"
 cli="$app/Contents/SharedSupport/bin/leaf"
@@ -36,6 +36,7 @@ expected=(-a "$app")
 } <<< 'stdin'
 names=('docs/笔记 #1?.md' 'a*[b]$file' $'two\nlines' '--help')
 for name in "${names[@]}" --unknown -; do : > "$name"; done
+/bin/chmod 400 "${names[1]}"
 /bin/ln -s "${names[1]}" shortcut
 expected+=("$work/${names[1]}")
 check shortcut
@@ -46,8 +47,11 @@ check --background "./${names[1]}" "$work/${names[2]}" -- "${names[3]}" --help
 [[ $(./leaf -v) == 'Leaf 9.8.7' && $(./leaf --version) == 'Leaf 9.8.7' ]]
 
 /usr/bin/mkfifo pipe
-for bad in missing docs pipe --unknown - '' "file://$work/shortcut"; do
-    if ./leaf "${names[1]}" "$bad" > output 2> error || [[ -s output || ! -s error ]]; then
+invalid=(missing docs pipe --unknown - '' "file://$work/shortcut")
+/bin/chmod 000 "${names[1]}"
+[[ -r ${names[1]} ]] || invalid+=("${names[1]}" shortcut)
+for bad in "${invalid[@]}"; do
+    if ./leaf "${names[2]}" "$bad" > output 2> error || [[ -s output || ! -s error ]]; then
         print -ru2 -- "Expected rejection before launch for ${(q)bad}"
         exit 1
     fi
