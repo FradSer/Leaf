@@ -4,7 +4,10 @@
 .DS_Store
 __pycache__/
 *.p12
+*.p8
 *.pfx
 *.key
+*.pem
+*.keychain-db
 *.cer
 *.provisionprofile

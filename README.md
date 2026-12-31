@@ -2,7 +2,7 @@
 
 适用于 macOS 26 及以上版本的原生文本编辑器。编辑区使用 Swift、AppKit 与 TextKit 2，工具栏和右下角的文件控件使用系统 Liquid Glass。
 
-[官网与性能实测](https://leaf.frad.me/) · [下载与版本说明](https://github.com/FradSer/Leaf/releases) · [反馈问题](https://github.com/FradSer/Leaf/issues)
+[官网与性能实测](https://leaf.frad.me/) · [下载与版本说明](https://github.com/FradSer/Leaf/releases) · [构建记录](https://github.com/FradSer/Leaf/actions/workflows/build.yml) · [反馈问题](https://github.com/FradSer/Leaf/issues)
 
 Leaf is a native UTF-8 text editor for macOS 26 and later. It includes Markdown reading, a live split preview, four diagram formats and 14 color themes. The interface is in Simplified Chinese. The app identifier is `leaf.frad.me`. [Open files from Terminal](https://leaf.frad.me/en/#terminal).
 
@@ -38,6 +38,12 @@ leaf -- -draft.txt
 若新终端找不到 `leaf`，可把上面的 `export` 一行加入 `~/.zshrc`。应用留在原位置更新时，链接继续有效。仅当链接指向 Leaf 时才用 `unlink "$HOME/.local/bin/leaf"` 移除。
 
 `leaf` 启动或切回应用。传入一个或多个已有且可读的本地文件，支持绝对路径和相对路径。`-g` 保持终端在前台，`--` 后的文件名可以以短横线开头。命令先检查整批路径，再交给系统打开，不创建缺失文件，不读取标准输入。用 `leaf --help` 查看选项。
+
+## GitHub Actions
+
+向 `main` 提交代码或发起拉取请求时，[Build Leaf](https://github.com/FradSer/Leaf/actions/workflows/build.yml) 在 GitHub 的 Apple 芯片 Mac 上执行命令行测试、Debug 和 Release 测试，构建普通版和沙盒版，解压复验应用及源码包。测试产物保留 14 天，两个应用均为临时签名。屏幕录制权限和 Apple 凭据不参与常规构建。
+
+在 `main` 上选择 **Run workflow**。默认的 `build` 只构建测试包。`notarize` 经审批后为本次测试通过的普通版签名，提交 Apple 公证，装订公证票据并复验最终 ZIP。`draft` 还会创建 GitHub Release 草稿，公开发布仍需手动操作。详见[发行配置](.github/RELEASE.md)。
 
 ## Apple 签名
 

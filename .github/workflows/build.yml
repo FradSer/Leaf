@@ -1,0 +1,131 @@
+name: Build Leaf
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      distribution:
+        description: Output (signing requires approval on main)
+        type: choice
+        options:
+          - build
+          - notarize
+          - draft
+        default: build
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Test and package (Apple silicon)
+    runs-on: macos-26
+    timeout-minutes: 35
+    outputs:
+      version: ${{ steps.package.outputs.version }}
+      archive: ${{ steps.archive.outputs.artifact-id }}
+      digest: ${{ steps.package.outputs.digest }}
+    steps:
+      - name: Check distribution request
+        if: github.event_name == 'workflow_dispatch' && inputs.distribution != 'build' && (github.ref != 'refs/heads/main' || github.repository != 'FradSer/Leaf')
+        run: |
+          echo "::error::Run distribution from FradSer/Leaf main."
+          exit 1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun swift --version
+          xcrun --find actool
+          test "$(uname -m)" = arm64
+      - name: Run CLI and Swift tests
+        run: |
+          ./Tools/Test-CLI.sh
+          xcrun swift test -c debug --only-use-versions-from-resolved-file --no-parallel --jobs 3
+          xcrun swift test -c release --only-use-versions-from-resolved-file --no-parallel --jobs 3
+      - name: Build, check both bundles and verify the archives
+        id: package
+        run: /bin/zsh -f .github/scripts/package.zsh
+      - name: Save test builds and source
+        id: archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Leaf-${{ steps.package.outputs.version }}-test-arm64-${{ github.run_attempt }}
+          path: build/artifacts/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  sign:
+    name: Sign and notarize
+    needs: build
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'FradSer/Leaf' &&
+      github.ref == 'refs/heads/main' && (inputs.distribution == 'notarize' || inputs.distribution == 'draft')
+    environment: release
+    runs-on: macos-26
+    timeout-minutes: 50
+    outputs:
+      archive: ${{ steps.archive.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Fetch the tested build from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.archive }}
+          merge-multiple: true
+          path: incoming
+      - name: Verify, sign, notarize and staple
+        env:
+          LEAF_VERSION: ${{ needs.build.outputs.version }}
+          LEAF_DIGEST: ${{ needs.build.outputs.digest }}
+          DEVELOPER_ID_SHA256: ${{ vars.DEVELOPER_ID_SHA256 }}
+          DEVELOPER_ID_P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_P8_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_P8_BASE64 }}
+        run: /bin/zsh -f .github/scripts/notarize.zsh
+      - name: Save notarized app and checksums
+        id: archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Leaf-${{ needs.build.outputs.version }}-notarized-arm64-${{ github.run_attempt }}
+          path: distribution/
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    name: Prepare a private release draft
+    if: inputs.distribution == 'draft'
+    needs: [build, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.sign.outputs.archive }}
+          merge-multiple: true
+          path: distribution
+      - name: Verify checksums and create a new draft
+        working-directory: distribution
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          sha256sum -c SHA256SUMS
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --draft --title "Leaf $VERSION" --generate-notes \
+            "Leaf-$VERSION-arm64.zip" "Leaf-$VERSION-source.zip" SHA256SUMS
