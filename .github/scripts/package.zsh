@@ -48,8 +48,5 @@ test -x "$work/source/Leaf/Build-and-Capture.command"
 cd "$out"
 shasum -a 256 *.zip > SHA256SUMS
 shasum -a 256 -c SHA256SUMS
-{
-    echo "version=$version"
-    echo "digest=$(shasum -a 256 SHA256SUMS | cut -d' ' -f1)"
-} >> "$GITHUB_OUTPUT"
+echo "version=$version" >> "$GITHUB_OUTPUT"
 echo "Leaf $version · leaf.frad.me · arm64. Both ad hoc builds are for testing only." >> "$GITHUB_STEP_SUMMARY"

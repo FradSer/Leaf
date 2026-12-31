@@ -1,4 +1,4 @@
-# The approved Actions job uses a temporary keychain. The Mac helper uses the existing one.
+# Local Keychain fallback only. The public workflow never loads Apple credentials.
 set -euo pipefail
 umask 077
 fail() { print -ru2 -- "::error::$1"; exit 1; }
@@ -11,12 +11,7 @@ fail() { print -ru2 -- "::error::$1"; exit 1; }
 )
 
 work=$(mktemp -d "$RUNNER_TEMP/leaf-release.XXXXXXXX")
-keychain="$work/leaf.keychain-db"
-cleanup() {
-    if [[ -e "$keychain" ]]; then security delete-keychain "$keychain" || true; fi
-    rm -rf -- "$work"
-}
-trap cleanup EXIT
+trap 'rm -rf -- "$work"' EXIT
 
 app="$work/Leaf.app"
 ditto -x -k "incoming/Leaf-$LEAF_VERSION-arm64-adhoc.zip" "$work"
@@ -27,37 +22,10 @@ lipo "$app/Contents/MacOS/Leaf" -verify_arch arm64
 
 [[ "${DEVELOPER_ID_SHA256:-}" =~ '^[[:xdigit:]]{64}$' ]] || fail 'Invalid Developer ID certificate SHA-256'
 cert=${(L)DEVELOPER_ID_SHA256}
-keychains=()
-sign_args=()
-if (( $# == 0 )); then
-    for name in DEVELOPER_ID_P12_BASE64 DEVELOPER_ID_P12_PASSWORD \
-                APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID; do
-        [[ -n "${(P)name:-}" ]] || fail "Missing $name in the release environment"
-    done
-    print -rn -- "$DEVELOPER_ID_P12_BASE64" | base64 -D > "$work/signing.p12"
-    if [[ -n "${APP_STORE_CONNECT_KEY_P8:-}" ]]; then
-        print -r -- "$APP_STORE_CONNECT_KEY_P8" > "$work/AuthKey.p8"
-    elif [[ -n "${APP_STORE_CONNECT_KEY_P8_BASE64:-}" ]]; then
-        print -rn -- "$APP_STORE_CONNECT_KEY_P8_BASE64" | base64 -D > "$work/AuthKey.p8"
-    else
-        fail 'Missing App Store Connect private key in release'
-    fi
-    unset DEVELOPER_ID_P12_BASE64 APP_STORE_CONNECT_KEY_P8 APP_STORE_CONNECT_KEY_P8_BASE64
-
-    password=$(openssl rand -hex 32)
-    security create-keychain -p "$password" "$keychain"
-    security unlock-keychain -p "$password" "$keychain"
-    security import "$work/signing.p12" -f pkcs12 -P "$DEVELOPER_ID_P12_PASSWORD" \
-        -k "$keychain" -T /usr/bin/codesign >/dev/null
-    unset DEVELOPER_ID_P12_PASSWORD
-    rm "$work/signing.p12"
-    security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
-    unset password
-    keychains=("$keychain")
-    sign_args=(--keychain "$keychain")
-    notary_args=(--key "$work/AuthKey.p8" --key-id "$APP_STORE_CONNECT_KEY_ID" --issuer "$APP_STORE_CONNECT_ISSUER_ID")
-elif [[ -n "${GITHUB_ACTIONS:-}" ]]; then
-    fail 'Keychain signing is only available on the operator Mac'
+if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
+    fail 'Use the private release service from GitHub Actions'
+elif [[ $# == 0 ]]; then
+    fail 'Expected --sign-only or --keychain PROFILE'
 elif [[ $1 == --keychain && $# == 2 && -n "$2" ]]; then
     notary_args=(--keychain-profile "$2")
 elif [[ $1 != --sign-only || $# != 1 ]]; then
@@ -65,15 +33,14 @@ elif [[ $1 != --sign-only || $# != 1 ]]; then
 fi
 
 # Match both hashes on the same certificate. codesign selects by SHA-1.
-identity=$(security find-certificate -a -Z -c 'Developer ID Application:' "${keychains[@]}" |
+identity=$(security find-certificate -a -Z -c 'Developer ID Application:' |
     awk -v pin="$cert" '/^SHA-256 hash:/ { hit = (tolower($3) == pin) }
         /^SHA-1 hash:/ && hit { print $3 }' | sort -u)
 [[ "$identity" =~ '^[[:xdigit:]]{40}$' ]] || fail 'Pinned Developer ID Application certificate unavailable'
-security find-identity -v -p codesigning "${keychains[@]}" |
+security find-identity -v -p codesigning |
     awk -v id="$identity" '$2 == id && /"Developer ID Application: / { found=1 } END { exit !found }' ||
     fail 'The matching private key is unavailable or the signing identity is invalid'
-codesign --force "${sign_args[@]}" --sign "$identity" --options runtime --timestamp "$app"
-if (( ${#keychains} )); then security delete-keychain "$keychain"; fi
+codesign --force --sign "$identity" --options runtime --timestamp "$app"
 source "${0:A:h}/distribution.zsh"
 verify_signed_app "$app"
 
@@ -93,7 +60,6 @@ ditto -c -k --keepParent "$app" "$work/submission.zip"
 result=0
 xcrun notarytool submit "$work/submission.zip" "${notary_args[@]}" \
     --wait --timeout 35m --no-progress --output-format plist > "$work/notary.plist" || result=$?
-rm -f "$work/AuthKey.p8"
 if submission=$(plutil -extract id raw "$work/notary.plist" 2>/dev/null); then
     echo "Apple submission $submission"
 fi

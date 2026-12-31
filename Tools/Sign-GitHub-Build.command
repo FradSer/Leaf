@@ -29,7 +29,7 @@ record=$(gh api "$run_path/artifacts" --jq '
 export LEAF_VERSION=$match[1]
 artifact=$match[2]
 digest=$match[3]
-DEVELOPER_ID_SHA256=$(gh api "$repo/environments/release/variables/DEVELOPER_ID_SHA256" --jq .value)
+DEVELOPER_ID_SHA256=${DEVELOPER_ID_SHA256:-$(gh api repos/FradSer/macos-release/environments/release/variables/DEVELOPER_ID_SHA256 --jq .value)}
 export DEVELOPER_ID_SHA256
 [[ $DEVELOPER_ID_SHA256 =~ '^[[:xdigit:]]{64}$' ]] || fail 'Invalid release certificate pin'
 

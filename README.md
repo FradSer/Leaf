@@ -45,7 +45,7 @@ leaf -- -draft.txt
 
 向 `main` 提交代码或发起拉取请求时，[Build Leaf](https://github.com/FradSer/Leaf/actions/workflows/build.yml) 在 GitHub 的 Apple 芯片 Mac 上执行命令行测试、Debug 和 Release 测试，构建普通版和沙盒版。另一台 macOS 26 主机解压应用和源码，实测六份文稿，并用源码包跑完整的 Release 测试。构建摘要显示启动、编辑和内存数据，原始测量结果和测试包保留 14 天。两个应用均为临时签名。常规构建无需屏幕录制权限或 Apple 凭据。
 
-在 `main` 上选择 **Run workflow**。默认的 `build` 只构建测试包。`notarize` 经审批后为本次测试通过的普通版签名，提交 Apple 公证，装订公证票据并复验最终 ZIP。`draft` 还会创建 GitHub Release 草稿，公开发布仍需手动操作。详见[发行配置](.github/RELEASE.md)。
+发布时，维护者核对 `main` 构建的运行编号和完整提交号，在私有发布仓库中批准签名与公证。公证通过后，工作流会装订票据并解压检查最终 ZIP。只有审核过的成品才会添加到公开版本。详见[发行流程](.github/RELEASE.md)。
 
 ## Apple 签名
 

@@ -1,4 +1,4 @@
-# Shared by the signing and already-signed paths. The caller owns the temporary directory.
+# The local signing helper owns the temporary directory.
 requirement='anchor apple generic and identifier "leaf.frad.me" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
 
 verify_signed_app() {
@@ -26,7 +26,7 @@ package_accepted_app() (
     codesign --verify --deep --strict -R="$requirement" "$final"
     xcrun stapler validate "$final"
     syspolicy_check distribution "$final"
-    if (( $# > 1 )); then cp "$2" distribution/; fi
+    cp "$2" distribution/
     cd distribution
     shasum -a 256 *.zip > SHA256SUMS
     shasum -a 256 -c SHA256SUMS
