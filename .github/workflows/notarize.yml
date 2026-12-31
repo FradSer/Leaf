@@ -22,8 +22,10 @@ on:
         description: Existing Apple submission ID to resume without uploading again
         type: string
 
+# GitHub hides draft releases from readers without push access. Supply this
+# token only to checkout and the release CLI, never to the Apple client.
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: leaf-notary-${{ inputs.version }}
   cancel-in-progress: false
@@ -97,8 +99,6 @@ jobs:
     if: inputs.operation == 'notarize-and-staple'
     runs-on: macos-26
     timeout-minutes: 15
-    permissions:
-      contents: write
     steps:
       - *scripts
       - *fetch
