@@ -10,7 +10,7 @@ Leaf is a native UTF-8 text editor for macOS 26 and later. It includes Markdown 
 
 ## 在 Mac 上运行
 
-使用 Apple 芯片且运行 macOS 26 或更高版本的 Mac 可直接[下载 Leaf 0.2.4](https://github.com/FradSer/Leaf/releases/download/v0.2.4/Leaf-0.2.4-arm64.zip)。解压后将 `Leaf.app` 拖到「应用程序」文件夹。正式版已使用 Developer ID 签名并通过 Apple 公证。[校验下载文件](https://github.com/FradSer/Leaf/releases/download/v0.2.4/SHA256SUMS) · [构建与公证记录](https://github.com/FradSer/Leaf/actions/runs/52930989065)
+使用 Apple 芯片且运行 macOS 26 或更高版本的 Mac 可直接[下载 Leaf 0.2.4](https://github.com/FradSer/Leaf/releases/download/v0.2.4/Leaf-0.2.4-arm64.zip)。解压后将 `Leaf.app` 拖到「应用程序」文件夹。正式版已使用 Developer ID 签名并通过 Apple 公证。[校验下载文件](https://github.com/FradSer/Leaf/releases/download/v0.2.4/SHA256SUMS) · [构建与公证说明](https://github.com/FradSer/Leaf/releases/tag/v0.2.4#installation-and-verification)
 
 如需从源码构建，先安装完整版 Xcode。以下命令使用本机临时签名，无需屏幕录制权限。
 
