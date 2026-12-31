@@ -2,6 +2,8 @@
 
 [Build Leaf](https://github.com/FradSer/Leaf/actions/workflows/build.yml) builds the arm64 macOS app with identifier `leaf.frad.me`. Normal pushes to main and pull requests targeting main use read-only access. The sandbox archive is a test build. Mac App Store submission requires a separate distribution identity and provisioning process.
 
+The Xcode 27 runner builds both archives. A second runner on macOS 26 downloads the same build and source ZIPs and opens six temporary documents. It checks editing, line indexing, undo and Markdown preview before signing can start. The measurements artifact contains one sample per file on a shared runner. Use it to confirm the test ran, not as a performance baseline for a specific Mac.
+
 ## One-time setup
 
 In [Settings → Environments](https://github.com/FradSer/Leaf/settings/environments), open `release`. Allow only the `main` branch, require owner approval, and disable administrator bypass. Keep the inputs below in this environment. Repository-wide secrets would also be available to unrelated workflows.
@@ -23,7 +25,7 @@ The environment **variable** `DEVELOPER_ID_SHA256` pins the public certificate. 
 1. Check the version and build number in `Resources/Info.plist`. In **Actions → Build Leaf → Run workflow**, select `main` and one output.
    - `build` uploads two ad hoc app ZIPs, source and SHA256SUMS. No approval or Apple credentials are required.
    - `notarize` adds an artifact containing the notarized app ZIP, source and new checksums.
-   - `draft` also attaches those three files to a new draft release for this commit. Choose a version without an existing release.
+   - `draft` also attaches those three files to a new draft release for this commit. Choose a version without an existing tag or release.
 2. For either distribution option, review the exact commit, including workflow changes, before approving the `release` deployment. The signing job checks the SHA-256 manifest from the build job on a fresh macOS runner. Only the signing step receives the environment secrets. It signs the tested app with hardened runtime and a secure timestamp, checks the certificate, submits to Apple, staples the ticket and checks the unzipped app with macOS distribution policy.
 3. Download the artifact, unpack the outer archive and run `shasum -a 256 -c SHA256SUMS` in that directory. For a draft, review the notes and publish manually when ready.
 

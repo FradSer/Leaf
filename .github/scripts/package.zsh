@@ -27,9 +27,12 @@ package() {
     test "$("$contents/SharedSupport/bin/leaf" --version)" = "Leaf $version"
     if [[ $kind == sandbox-adhoc ]]; then
         codesign -d --entitlements - --xml "$unpacked" 2>/dev/null > "$work/entitlements.plist"
-        plutil -convert binary1 -o "$work/expected" Leaf.entitlements
-        plutil -convert binary1 -o "$work/actual" "$work/entitlements.plist"
-        cmp "$work/expected" "$work/actual"
+        /usr/bin/python3 - "$work/entitlements.plist" <<'PY'
+import plistlib, sys
+with open("Leaf.entitlements", "rb") as expected, open(sys.argv[1], "rb") as actual:
+    if plistlib.load(expected) != plistlib.load(actual):
+        sys.exit("Unexpected sandbox entitlements")
+PY
     fi
 }
 

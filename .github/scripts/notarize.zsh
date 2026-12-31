@@ -13,9 +13,7 @@ fail() { print -ru2 -- "::error::$1"; exit 1; }
 work=$(mktemp -d "$RUNNER_TEMP/leaf-release.XXXXXXXX")
 keychain="$work/leaf.keychain-db"
 cleanup() {
-    if [[ -e "$keychain" ]]; then
-        security delete-keychain "$keychain"
-    fi
+    if [[ -e "$keychain" ]]; then security delete-keychain "$keychain" || true; fi
     rm -rf -- "$work"
 }
 trap cleanup EXIT
@@ -64,12 +62,16 @@ grep -q 'flags=.*runtime' "$work/signature.txt"
 grep -q '^Timestamp=' "$work/signature.txt"
 
 ditto -c -k --keepParent "$app" "$work/submission.zip"
+result=0
 xcrun notarytool submit "$work/submission.zip" --key "$work/AuthKey.p8" \
     --key-id "$APP_STORE_CONNECT_KEY_ID" --issuer "$APP_STORE_CONNECT_ISSUER_ID" \
-    --wait --timeout 35m --no-progress --output-format plist > "$work/notary.plist"
+    --wait --timeout 35m --no-progress --output-format plist > "$work/notary.plist" || result=$?
 rm "$work/AuthKey.p8"
-echo "Apple submission $(plutil -extract id raw "$work/notary.plist")"
-[[ "$(plutil -extract status raw "$work/notary.plist")" = Accepted ]] || fail 'Apple did not accept this build'
+if submission=$(plutil -extract id raw "$work/notary.plist" 2>/dev/null); then
+    echo "Apple submission $submission"
+fi
+verdict=$(plutil -extract status raw "$work/notary.plist" 2>/dev/null) || verdict=Unknown
+[[ $result == 0 && "$verdict" == Accepted ]] || fail "Notarization did not succeed ($verdict)"
 xcrun stapler staple "$app"
 
 mkdir distribution

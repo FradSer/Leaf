@@ -22,8 +22,8 @@ permissions:
 
 jobs:
   build:
-    name: Test and package (Apple silicon)
-    runs-on: macos-26
+    name: Test and package (Xcode 27, arm64)
+    runs-on: xcode-27
     timeout-minutes: 35
     outputs:
       version: ${{ steps.package.outputs.version }}
@@ -40,6 +40,7 @@ jobs:
           persist-credentials: false
       - name: Check toolchain
         run: |
+          /bin/zsh -n .github/scripts/notarize.zsh
           sw_vers
           xcodebuild -version
           xcrun swift --version
@@ -63,14 +64,54 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  compatibility:
+    name: Open the packaged app on macOS 26
+    needs: build
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.archive }}
+          merge-multiple: true
+      - name: Verify, open, edit and undo changes in disposable files
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          sw_vers
+          shasum -a 256 -c SHA256SUMS
+          ditto -x -k "Leaf-$VERSION-arm64-adhoc.zip" .
+          ditto -x -k "Leaf-$VERSION-source.zip" .
+          codesign --verify --deep --strict -R='identifier "leaf.frad.me"' Leaf.app
+          Leaf.app/Contents/MacOS/Leaf --check
+          /usr/bin/python3 Leaf/Tools/benchmark.py --app Leaf.app --runs 1 --out results/edit \
+            --large --stress --only 随记.txt Tide.swift session.json 50MiB.log 32MiB-multi.json
+          /usr/bin/python3 Leaf/Tools/benchmark.py --app Leaf.app --runs 1 --out results/preview \
+            --preview --only 100KiB.md
+          /usr/bin/python3 - <<'PY'
+          import json, sys
+          for group, count in [('edit', 5), ('preview', 1)]:
+              with open(f'results/{group}/samples.json') as f:
+                  samples = json.load(f)
+              if len(samples) != count or not all(s['indexed'] and len(s['undo_ns']) == 3 for s in samples):
+                  sys.exit(f'Incomplete {group} checks')
+          PY
+      - name: Save macOS 26 measurements
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Leaf-macOS-26-measurements-${{ github.run_attempt }}
+          path: results/
+          if-no-files-found: error
+          retention-days: 14
+
   sign:
     name: Sign and notarize
-    needs: build
+    needs: [build, compatibility]
     if: >-
       github.event_name == 'workflow_dispatch' && github.repository == 'FradSer/Leaf' &&
       github.ref == 'refs/heads/main' && (inputs.distribution == 'notarize' || inputs.distribution == 'draft')
     environment: release
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 50
     outputs:
       archive: ${{ steps.archive.outputs.artifact-id }}
@@ -126,6 +167,11 @@ jobs:
           VERSION: ${{ needs.build.outputs.version }}
         run: |
           sha256sum -c SHA256SUMS
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$VERSION" --jq '.[].ref')
+          if grep -Fxq "refs/tags/v$VERSION" <<< "$refs"; then
+            echo "::error::Tag v$VERSION already exists. Choose a new version."
+            exit 1
+          fi
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" \
             --target "$GITHUB_SHA" --draft --title "Leaf $VERSION" --generate-notes \
             "Leaf-$VERSION-arm64.zip" "Leaf-$VERSION-source.zip" SHA256SUMS
