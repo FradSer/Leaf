@@ -2,7 +2,9 @@
 
 [Build Leaf](https://github.com/FradSer/Leaf/actions/workflows/build.yml) builds the arm64 macOS app with identifier `leaf.frad.me`. Normal pushes to main and pull requests targeting main use read-only access. The sandbox archive is a test build. Mac App Store submission requires a separate distribution identity and provisioning process.
 
-The Xcode 27 runner runs the CLI and Swift tests in Debug and Release and builds both archives. A second runner on macOS 26 downloads the same build and source ZIPs, opens six temporary documents and runs the Debug tests from the extracted source. Each test run must report completion of every discovered Swift test. Signing waits for all checks, including editing, line indexing, undo and Markdown preview. The measurements artifact contains one sample per file on a shared runner. Use it to verify coverage. For performance comparisons, repeat the measurements on the same Mac.
+The Xcode 27 runner checks the CLI, runs the Swift suite in Debug and Release, and builds both archives. A second runner on macOS 26 downloads those archives, opens six temporary documents in the packaged app and runs the Release suite from the extracted source. Signing waits for every discovered test to finish and for the app to pass editing, line indexing, undo and Markdown preview checks. The job summary and measurements artifact contain one sample per file on a shared runner. For performance comparisons, repeat the measurements on the same Mac.
+
+Use Xcode 27 for Debug builds. On macOS 26.7.3 with Xcode 26.3, 26.4.1 or 26.6, an unoptimized Swift override of `NSTextContentStorage.enumerateTextElements` can leave the TextKit viewport empty even when it delegates to AppKit. The macOS 26 job uses the same optimization mode as the distributed app. Both runners execute the full test suite.
 
 ## One-time setup
 

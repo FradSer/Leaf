@@ -41,7 +41,7 @@ leaf -- -draft.txt
 
 ## GitHub Actions
 
-向 `main` 提交代码或发起拉取请求时，[Build Leaf](https://github.com/FradSer/Leaf/actions/workflows/build.yml) 在 GitHub 的 Apple 芯片 Mac 上执行命令行测试、Debug 和 Release 测试，构建普通版和沙盒版，解压复验应用及源码包。测试产物保留 14 天，两个应用均为临时签名。屏幕录制权限和 Apple 凭据不参与常规构建。
+向 `main` 提交代码或发起拉取请求时，[Build Leaf](https://github.com/FradSer/Leaf/actions/workflows/build.yml) 在 GitHub 的 Apple 芯片 Mac 上执行命令行测试、Debug 和 Release 测试，构建普通版和沙盒版。另一台 macOS 26 主机解压应用和源码，实测六份文稿，并用源码包跑完整的 Release 测试。构建摘要显示启动、编辑和内存数据，原始测量结果和测试包保留 14 天。两个应用均为临时签名。常规构建无需屏幕录制权限或 Apple 凭据。
 
 在 `main` 上选择 **Run workflow**。默认的 `build` 只构建测试包。`notarize` 经审批后为本次测试通过的普通版签名，提交 Apple 公证，装订公证票据并复验最终 ZIP。`draft` 还会创建 GitHub Release 草稿，公开发布仍需手动操作。详见[发行配置](.github/RELEASE.md)。
 
@@ -128,11 +128,11 @@ Mermaid 支持常见流程图、时序图、类图、状态图、实体关系图
 
 在分页文稿中向前查找至少 4 个可打印 ASCII 字符时，Leaf 会按换行边界跳过不可能匹配的纯 ASCII 文本块。系统负责确认匹配位置。跨行、正则表达式和含多语言字符的文本块仍用系统查找。
 
-在工程目录执行以下命令。测试覆盖编码、选区、换行索引、分段布局、撤销、语法着色、主题重绘和四类图表。
+在工程目录执行以下命令。测试覆盖编码、选区、换行索引、分段布局、撤销、语法着色、主题重绘和四类图表。建议使用 Xcode 27 调试。在 macOS 26.7.3 配合 Xcode 26 的部分版本时，Debug 模式下 TextKit 2 可能返回空的可视范围，影响行号和着色。以下命令使用与发行版相同的编译优化。
 
 ```sh
 export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
-xcrun swift test --only-use-versions-from-resolved-file
+/bin/zsh -f .github/scripts/test.zsh release
 ./Tools/Test-CLI.sh
 build/Leaf.app/Contents/MacOS/Leaf --check
 /usr/bin/python3 Tools/benchmark.py --runs 10 --large

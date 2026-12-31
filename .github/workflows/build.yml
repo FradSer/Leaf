@@ -88,13 +88,20 @@ jobs:
             --large --stress --only 随记.txt Tide.swift session.json 50MiB.log 32MiB-multi.json
           /usr/bin/python3 Leaf/Tools/benchmark.py --app Leaf.app --runs 1 --out results/preview \
             --preview --only 100KiB.md
-          /usr/bin/python3 - <<'PY'
-          import json, sys
+          /usr/bin/python3 - >> "$GITHUB_STEP_SUMMARY" <<'PY'
+          import csv, json, sys
+          print('### Leaf on macOS 26')
+          print('One launch per file on a shared runner. Each run includes 48 edits and 3 undos.\n')
+          print('| File | Lines | Launch (ms) | Edit + commit p95 (ms) | Peak RSS (MiB) |')
+          print('| --- | ---: | ---: | ---: | ---: |')
           for group, count in [('edit', 5), ('preview', 1)]:
               with open(f'results/{group}/samples.json') as f:
                   samples = json.load(f)
-              if len(samples) != count or not all(s['indexed'] and len(s['undo_ns']) == 3 for s in samples):
+              if len(samples) != count or not all(s['indexed'] and len(s['viewports']) == len(s['undo_ns']) == 3 for s in samples):
                   sys.exit(f'Incomplete {group} checks')
+              with open(f'results/{group}/summary.csv', newline='') as f:
+                  for row in csv.DictReader(f):
+                      print('| {file} | {lines} | {launch_ms_p50} | {commit_ms_p95} | {peak_rss_mib} |'.format(**row))
           PY
       - name: Save macOS 26 measurements
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -103,9 +110,9 @@ jobs:
           path: results/
           if-no-files-found: error
           retention-days: 14
-      - name: Run Swift tests from the source archive
+      - name: Run the Release suite from the source archive
         working-directory: Leaf
-        run: /bin/zsh -f .github/scripts/test.zsh debug
+        run: /bin/zsh -f .github/scripts/test.zsh release
 
   sign:
     name: Sign and notarize
