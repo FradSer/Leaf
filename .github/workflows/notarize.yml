@@ -1,0 +1,124 @@
+name: Notarize signed Leaf
+run-name: Leaf ${{ inputs.version }} · ${{ inputs.operation }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Signed draft version without v (for example 0.2.4)
+        required: true
+        type: string
+      sha256:
+        description: SHA-256 of the signed ZIP from the signing Mac
+        required: true
+        type: string
+      operation:
+        description: Check locally on Linux, submit from Linux, or also staple on a hosted Mac
+        required: true
+        type: choice
+        default: check
+        options: [check, notarize, notarize-and-staple]
+      submission_id:
+        description: Existing Apple submission ID to resume without uploading again
+        type: string
+
+permissions:
+  contents: read
+concurrency:
+  group: leaf-notary-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  LEAF_VERSION: ${{ inputs.version }}
+  LEAF_SIGNED_SHA256: ${{ inputs.sha256 }}
+
+jobs:
+  check:
+    name: Check the signed draft on Linux
+    if: >-
+      github.repository == 'FradSer/Leaf' && github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - &fetch
+        name: Download and verify the draft ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/fetch-signed.sh
+      - &dependencies
+        name: Install Ubuntu's signed API packages
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends -y python3-boto3 python3-requests python3-jwt python3-cryptography
+      - name: Check the app and exercise the offline API tests
+        run: |
+          /usr/bin/python3 .github/scripts/notary_api.py --check
+          /usr/bin/python3 .github/scripts/test_notary_api.py
+
+  notarize:
+    name: Submit to Apple from Linux
+    needs: check
+    if: inputs.operation == 'notarize' || inputs.operation == 'notarize-and-staple'
+    environment: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    outputs:
+      certificate: ${{ steps.pin.outputs.certificate }}
+    steps:
+      - *scripts
+      - *fetch
+      - *dependencies
+      - name: Check the signing certificate pin for stapling
+        if: inputs.operation == 'notarize-and-staple'
+        id: pin
+        env:
+          PIN: ${{ vars.DEVELOPER_ID_SHA256 }}
+        run: |
+          [[ "$PIN" =~ ^[[:xdigit:]]{64}$ ]]
+          echo "certificate=$PIN" >> "$GITHUB_OUTPUT"
+      - name: Submit or resume, wait for acceptance and verify Apple's log
+        env:
+          SUBMISSION_ID: ${{ inputs.submission_id }}
+          APP_STORE_CONNECT_KEY_ID: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
+          APP_STORE_CONNECT_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
+          APP_STORE_CONNECT_KEY_P8: ${{ secrets.APP_STORE_CONNECT_KEY_P8 }}
+          APP_STORE_CONNECT_KEY_P8_BASE64: ${{ secrets.APP_STORE_CONNECT_KEY_P8_BASE64 }}
+        run: /usr/bin/python3 .github/scripts/notary_api.py --submit
+
+  staple:
+    name: Staple and verify on a GitHub-hosted Mac
+    needs: notarize
+    if: inputs.operation == 'notarize-and-staple'
+    runs-on: macos-26
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - *scripts
+      - *fetch
+      - name: Validate Developer ID, staple the app and check the final ZIP
+        shell: /bin/zsh -f {0}
+        env:
+          DEVELOPER_ID_SHA256: ${{ needs.notarize.outputs.certificate }}
+        run: |
+          set -euo pipefail
+          source .github/scripts/distribution.zsh
+          work=$(mktemp -d "$RUNNER_TEMP/leaf-staple.XXXXXXXX")
+          ditto -x -k signed.zip "$work"
+          verify_signed_app "$work/Leaf.app"
+          package_accepted_app "$work/Leaf.app"
+      - name: Attach the verified files to the draft without publishing or overwriting
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="v$LEAF_VERSION"
+          gh release view "$tag" --repo FradSer/Leaf --json isDraft --jq .isDraft | grep -qx true
+          mv distribution/SHA256SUMS distribution/SHA256SUMS-notarized
+          gh release upload "$tag" --repo FradSer/Leaf \
+            "distribution/Leaf-$LEAF_VERSION-arm64.zip" distribution/SHA256SUMS-notarized

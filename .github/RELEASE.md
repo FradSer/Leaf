@@ -21,19 +21,31 @@ The helper checks the workflow, commit, attempt and GitHub artifact digest befor
 
 The first command writes a verified `*-signed.zip` and checksums in `build/release-*/signed/`. Keep this intermediate build private until notarization. The second signs and notarizes on a Mac with both the identity and an existing `notarytool` profile, then verifies the stapled archive in `build/release-*/distribution/`. Neither command publishes a release.
 
-## One-time setup for GitHub-hosted signing
+## Notarize a signed draft without a personal Mac
+
+Use [Notarize signed Leaf](https://github.com/FradSer/Leaf/actions/workflows/notarize.yml) on `main`. The owner supplies the version without `v` and the signed ZIP’s SHA-256 from the signing machine. The draft must be named `vVERSION` and contain `Leaf-VERSION-arm64-signed.zip`. Keep the app private while testing.
+
+- `check` verifies the draft, hash, bundle ID, version and package layout on Ubuntu. It exercises the API client offline without using Apple credentials. This checks the bytes against the signing receipt. It cannot replace the original Developer ID check.
+- `notarize` uses only Ubuntu. After approval, it uploads the exact ZIP using [Apple’s Notary API](https://developer.apple.com/documentation/notaryapi/submitting-software-for-notarization-over-the-web), then checks the submission ID, verdict and archive hash in Apple's log. It needs only the three App Store Connect secrets below. The app signing key stays on the signing Mac.
+- `notarize-and-staple` also uses an ephemeral GitHub macOS runner after acceptance. It verifies the pinned Developer ID, staples the ticket to the app and verifies a new ZIP with Gatekeeper. It adds the final ZIP and `SHA256SUMS-notarized` to the draft without replacing existing files or publishing. Review the files and remove intermediate assets before public distribution.
+
+Save the Apple submission ID from the job summary. To resume a pending submission or staple an accepted one, run the workflow again with the same version, SHA-256 and submission ID. This skips upload. Only use a submission ID after the upload has completed.
+
+## GitHub environment setup
 
 In [Settings → Environments](https://github.com/FradSer/Leaf/settings/environments), open `release`. Allow only the `main` branch, require owner approval, and disable administrator bypass. Keep the inputs below in this environment. Repository-wide secrets would also be available to unrelated workflows.
 
 | Environment secret | Value |
 | --- | --- |
-| `DEVELOPER_ID_P12_BASE64` | Base64 of a password-protected PKCS#12 export of the single Developer ID Application identity, including its private key |
-| `DEVELOPER_ID_P12_PASSWORD` | Password set when exporting that file |
+| `DEVELOPER_ID_P12_BASE64` | Hosted signing only. Base64 of a password-protected PKCS#12 export of the single Developer ID Application identity, including its private key |
+| `DEVELOPER_ID_P12_PASSWORD` | Hosted signing only. Password set when exporting that file |
 | `APP_STORE_CONNECT_KEY_ID` | Key ID of a dedicated App Store Connect team API key with access to notarization |
 | `APP_STORE_CONNECT_ISSUER_ID` | Issuer ID of the team key |
-| `APP_STORE_CONNECT_KEY_P8_BASE64` | Base64 of that key’s original .p8 file |
+| `APP_STORE_CONNECT_KEY_P8` | Full contents of the matching .p8 file, including the first and last lines |
 
-On the Mac that holds the identity, select it in Keychain Access → My Certificates. Confirm the disclosure triangle reveals a private key before exporting. For each file, run `base64 -i /path/to/file | pbcopy` locally, paste into the corresponding environment secret, then clear the clipboard with `pbcopy </dev/null`. Keep these files outside the repository.
+Create a dedicated [team key](https://developer.apple.com/help/app-store-connect/get-started/app-store-connect-api/) with the Developer role for the signing team. Save the private key securely when downloading it. To retain an existing Base64 configuration, use `APP_STORE_CONNECT_KEY_P8_BASE64` instead of the raw P8 secret. Only configure one format.
+
+For fully hosted signing of new builds, on the Mac that holds the identity, select it in Keychain Access → My Certificates. Confirm the disclosure triangle reveals a private key before exporting. For the .p12 file, run `base64 -i /path/to/file | pbcopy` locally, paste into the corresponding environment secret, then clear the clipboard with `pbcopy </dev/null`. Keep these files outside the repository.
 
 The environment **variable** `DEVELOPER_ID_SHA256` pins the public certificate. When rotating certificates, replace it with the 64 hexadecimal characters from `shasum -a 256 /path/to/developerID_application.cer` for the DER certificate. This value has no spaces or colons. See [GitHub’s signing guide](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications) and [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 

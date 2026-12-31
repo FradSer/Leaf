@@ -31,12 +31,18 @@ keychains=()
 sign_args=()
 if (( $# == 0 )); then
     for name in DEVELOPER_ID_P12_BASE64 DEVELOPER_ID_P12_PASSWORD \
-                APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID APP_STORE_CONNECT_KEY_P8_BASE64; do
+                APP_STORE_CONNECT_KEY_ID APP_STORE_CONNECT_ISSUER_ID; do
         [[ -n "${(P)name:-}" ]] || fail "Missing $name in the release environment"
     done
     print -rn -- "$DEVELOPER_ID_P12_BASE64" | base64 -D > "$work/signing.p12"
-    print -rn -- "$APP_STORE_CONNECT_KEY_P8_BASE64" | base64 -D > "$work/AuthKey.p8"
-    unset DEVELOPER_ID_P12_BASE64 APP_STORE_CONNECT_KEY_P8_BASE64
+    if [[ -n "${APP_STORE_CONNECT_KEY_P8:-}" ]]; then
+        print -r -- "$APP_STORE_CONNECT_KEY_P8" > "$work/AuthKey.p8"
+    elif [[ -n "${APP_STORE_CONNECT_KEY_P8_BASE64:-}" ]]; then
+        print -rn -- "$APP_STORE_CONNECT_KEY_P8_BASE64" | base64 -D > "$work/AuthKey.p8"
+    else
+        fail 'Missing App Store Connect private key in release'
+    fi
+    unset DEVELOPER_ID_P12_BASE64 APP_STORE_CONNECT_KEY_P8 APP_STORE_CONNECT_KEY_P8_BASE64
 
     password=$(openssl rand -hex 32)
     security create-keychain -p "$password" "$keychain"
@@ -68,13 +74,8 @@ security find-identity -v -p codesigning "${keychains[@]}" |
     fail 'The matching private key is unavailable or the signing identity is invalid'
 codesign --force "${sign_args[@]}" --sign "$identity" --options runtime --timestamp "$app"
 if (( ${#keychains} )); then security delete-keychain "$keychain"; fi
-requirement='anchor apple generic and identifier "leaf.frad.me" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
-codesign --verify --deep --strict -R="$requirement" "$app"
-codesign -d --extract-certificates="$work/cert" "$app" 2>"$work/signature.txt"
-[[ "$(shasum -a 256 "$work/cert0" | cut -d' ' -f1)" = "$cert" ]] || fail 'Signing certificate mismatch'
-codesign -d --verbose=4 "$app" 2>"$work/signature.txt"
-grep -q 'flags=.*runtime' "$work/signature.txt"
-grep -q '^Timestamp=' "$work/signature.txt"
+source "${0:A:h}/distribution.zsh"
+verify_signed_app "$app"
 
 if [[ "${1:-}" == --sign-only ]]; then
     mkdir "$work/signed"
@@ -98,18 +99,4 @@ if submission=$(plutil -extract id raw "$work/notary.plist" 2>/dev/null); then
 fi
 verdict=$(plutil -extract status raw "$work/notary.plist" 2>/dev/null) || verdict=Unknown
 [[ $result == 0 && "$verdict" == Accepted ]] || fail "Notarization did not succeed ($verdict)"
-xcrun stapler staple "$app"
-
-mkdir distribution
-zip="Leaf-$LEAF_VERSION-arm64.zip"
-ditto -c -k --keepParent "$app" "distribution/$zip"
-ditto -x -k "distribution/$zip" "$work/verify"
-final="$work/verify/Leaf.app"
-codesign --verify --deep --strict -R="$requirement" "$final"
-xcrun stapler validate "$final"
-syspolicy_check distribution "$final"
-cp "incoming/Leaf-$LEAF_VERSION-source.zip" distribution/
-cd distribution
-shasum -a 256 *.zip > SHA256SUMS
-shasum -a 256 -c SHA256SUMS
-echo "Leaf $LEAF_VERSION · leaf.frad.me · Developer ID verified, Apple notarization accepted and ticket validated." >> "${GITHUB_STEP_SUMMARY:-/dev/stdout}"
+package_accepted_app "$app" "incoming/Leaf-$LEAF_VERSION-source.zip"
