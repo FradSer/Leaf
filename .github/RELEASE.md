@@ -6,7 +6,22 @@ The Xcode 27 runner checks the CLI, runs the Swift suite in Debug and Release, a
 
 Use Xcode 27 for Debug builds. On macOS 26.7.3 with Xcode 26.3, 26.4.1 or 26.6, an unoptimized Swift override of `NSTextContentStorage.enumerateTextElements` can leave the TextKit viewport empty even when it delegates to AppKit. The macOS 26 job uses the same optimization mode as the distributed app. Both runners execute the full test suite.
 
-## One-time setup
+## Sign an Actions build on a trusted Mac
+
+Keep the signing identity in Keychain. This path needs GitHub CLI access to the repository, the public `DEVELOPER_ID_SHA256` environment variable below and an unlocked Developer ID Application identity. It requires no certificate export, GitHub signing secrets or self-hosted runner.
+
+Review the full commit and its successful **Build Leaf** run on `main`. From a trusted checkout, use the numeric run ID and the 40-character commit SHA. Run one command for the desired output.
+
+```sh
+Tools/Sign-GitHub-Build.command RUN_ID COMMIT_SHA --sign-only
+Tools/Sign-GitHub-Build.command RUN_ID COMMIT_SHA --keychain NOTARY_PROFILE
+```
+
+The helper checks the workflow, commit, attempt and GitHub artifact digest before unpacking. It signs the tested app without running code from the downloaded archive. The manual command authorizes signing on this Mac. The GitHub environment approval applies to hosted signing only.
+
+The first command writes a verified `*-signed.zip` and checksums in `build/release-*/signed/`. Keep this intermediate build private until notarization. The second signs and notarizes on a Mac with both the identity and an existing `notarytool` profile, then verifies the stapled archive in `build/release-*/distribution/`. Neither command publishes a release.
+
+## One-time setup for GitHub-hosted signing
 
 In [Settings → Environments](https://github.com/FradSer/Leaf/settings/environments), open `release`. Allow only the `main` branch, require owner approval, and disable administrator bypass. Keep the inputs below in this environment. Repository-wide secrets would also be available to unrelated workflows.
 

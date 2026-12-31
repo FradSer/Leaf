@@ -41,6 +41,7 @@ jobs:
       - name: Check toolchain
         run: |
           /bin/zsh -n .github/scripts/notarize.zsh
+          /bin/zsh -n Tools/Sign-GitHub-Build.command
           sw_vers
           xcodebuild -version
           xcrun swift --version
