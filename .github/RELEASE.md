@@ -2,7 +2,7 @@
 
 [Build Leaf](https://github.com/FradSer/Leaf/actions/workflows/build.yml) builds the arm64 macOS app with identifier `leaf.frad.me`. Normal pushes to main and pull requests targeting main use read-only access. The sandbox archive is a test build. Mac App Store submission requires a separate distribution identity and provisioning process.
 
-The Xcode 27 runner builds both archives. A second runner on macOS 26 downloads the same build and source ZIPs and opens six temporary documents. It checks editing, line indexing, undo and Markdown preview before signing can start. The measurements artifact contains one sample per file on a shared runner. Use it to confirm the test ran, not as a performance baseline for a specific Mac.
+The Xcode 27 runner runs the CLI and Swift tests in Debug and Release and builds both archives. A second runner on macOS 26 downloads the same build and source ZIPs, opens six temporary documents and runs the Debug tests from the extracted source. Each test run must report completion of every discovered Swift test. Signing waits for all checks, including editing, line indexing, undo and Markdown preview. The measurements artifact contains one sample per file on a shared runner. Use it to verify coverage. For performance comparisons, repeat the measurements on the same Mac.
 
 ## One-time setup
 

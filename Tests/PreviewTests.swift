@@ -98,7 +98,7 @@ private let examples = URL(fileURLWithPath: #filePath).deletingLastPathComponent
     for _ in 0..<200 where pane.isRendering { try await Task.sleep(for: .milliseconds(10)) }
     pane.reader.textLayoutManager?.textViewportLayoutController.layoutViewport()
     #expect(abs(pane.readingOffset - first) < 60)
-    // AppKit coalesces line deltas in an offscreen window. Establish a known
+    // AppKit can coalesce line deltas. Establish a known
     // second viewport, then let a phase-less wheel event trigger the sync.
     editor.scrollRangeToVisible((source as NSString).range(of: "Point 257"))
     lm.textViewportLayoutController.layoutViewport()
@@ -140,16 +140,22 @@ private let examples = URL(fileURLWithPath: #filePath).deletingLastPathComponent
 }
 
 @Test @MainActor func markdownSplitKeepsBothEndsWhenOnlyPaddingOverflows() throws {
-    let text = "# Walk\n" + String(repeating: "Short line\n", count: 28)
+    let text = "# Walk" + String(repeating: "\nShort line", count: 28)
     let (window, editor) = try openEditor("md", text)
     editor.enclosingScrollView?.automaticallyAdjustsContentInsets = false
     defer { editor.cancelPreview(); window.close() }
     window.contentView?.layoutSubtreeIfNeeded()
-    editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+    let layout = try #require(editor.textLayoutManager)
+    let storage = try #require(layout.textContentManager)
+    layout.ensureLayout(for: storage.documentRange)
+    layout.textViewportLayoutController.layoutViewport()
     editor.moveToOffset(text.utf16.count)
-    editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+    layout.textViewportLayoutController.layoutViewport()
     let inset = editor.textContainerInset.height
-    window.setContentSize(NSSize(width: 960, height: editor.frame.height - 1.5 * inset))
+    // Fit the actual text plus one of the two margins, independent of font metrics.
+    let height = ceil(layout.usageBoundsForTextContainer.maxY) + inset
+    window.setContentSize(NSSize(width: 960, height: height))
+    window.contentView?.layoutSubtreeIfNeeded()
     editor.scroll(.zero)
     editor.toggleMarkdown(nil)
     window.contentView?.layoutSubtreeIfNeeded()
@@ -213,12 +219,11 @@ private func deepDocument() -> (source: String, previous: Int, last: Int) {
 
 @Test @MainActor func markdownSplitAfterDeepJumpBeforeViewportSettles() throws {
     let (source, offset, _) = deepDocument()
-    let (window, editor) = try openEditor("md", source)
+    let counter = ParagraphCounter()
+    let (window, editor) = try openEditor("md", source, storageDelegate: counter)
     defer { editor.cancelPreview(); window.close() }
     let layout = try #require(editor.textLayoutManager)
     let storage = try #require(layout.textContentManager as? NSTextContentStorage)
-    let counter = ParagraphCounter()
-    storage.delegate = counter
     // Start with a real first viewport, then change width in the same event as the jump.
     window.contentView?.layoutSubtreeIfNeeded()
     editor.moveToOffset(offset)
@@ -233,14 +238,12 @@ private func deepDocument() -> (source: String, previous: Int, last: Int) {
 
 @Test @MainActor func diagramsFollowLargeMarkdownWithoutLosingSourceOffsets() async throws {
     let (source, previous, last) = deepDocument()
-    let (window, editor) = try openEditor("md", source)
+    let counter = ParagraphCounter()
+    let (window, editor) = try openEditor("md", source, storageDelegate: counter)
     defer { editor.cancelPreview(); window.close() }
     let end = source.utf16.count
     #expect(editor.lines.isLarge && editor.lines.count > 2_000_000)
     try #require(editor.textContainer?.size.height == .greatestFiniteMagnitude)
-    let counter = ParagraphCounter()
-    let storage = try #require(editor.textLayoutManager?.textContentManager as? NSTextContentStorage)
-    storage.delegate = counter
     editor.moveToOffset(previous)
     let pane = try await openPreview(window, editor: editor)
     #expect(pane.kind(at: previous + 15) == .mermaid)
@@ -327,16 +330,26 @@ private func deepDocument() -> (source: String, previous: Int, last: Int) {
     #expect(pane.userFraction == nil)
     scale.tag = 0
     editor.scaleText(scale)
+    split.layoutSubtreeIfNeeded()
     #expect(abs(source.frame.width - originalWidth) <= 1)
     let view = try #require(pane.subviews.flatMap(\.subviews).compactMap { $0 as? NSScrollView }.first)
     let indicator = try #require(pane.subviews.flatMap(\.subviews).compactMap { $0 as? NSButton }.first { $0.title.hasSuffix("%") })
     let fit = view.magnification
     #expect(fit > 1.25)
     #expect(indicator.title == "\(Int((100 * fit).rounded()))%")
+    func checkFit() throws {
+        let page = try #require(view.documentView as? MermaidPage)
+        let dx = view.contentSize.width - page.frame.width * view.magnification
+        let dy = view.contentSize.height - page.frame.height * view.magnification
+        // AppKit rounds the split boundary. Both axes must fit, with one filled.
+        #expect(abs(min(dx, dy)) <= 1)
+        #expect(indicator.title == "\(Int((100 * view.magnification).rounded()))%")
+    }
+    try checkFit()
     indicator.performClick(nil)
     #expect(indicator.title == "100%")
     indicator.performClick(nil)
-    #expect(abs(view.magnification - fit) < 0.001)
+    try checkFit()
     pane.scale(by: 1)
     let enlarged = view.magnification
     #expect(enlarged > fit)
@@ -353,7 +366,7 @@ private func deepDocument() -> (source: String, previous: Int, last: Int) {
     #expect(newPage.selection?.string == selectedText)
     #expect(abs(view.magnification - enlarged) < 0.001)
     pane.scale(by: 0)
-    #expect(abs(view.magnification - fit) < 0.001)
+    try checkFit()
     split.setPosition(530, ofDividerAt: 0)
     #expect(pane.userFraction != nil)
     var theme = Theme()

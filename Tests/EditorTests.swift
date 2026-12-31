@@ -3,19 +3,34 @@ import PDFKit
 import Testing
 @testable import Leaf
 
-@MainActor func openEditor(_ suffix: String, _ text: String) throws -> (NSWindow, LeafEditor) {
+@MainActor func openEditor(_ suffix: String, _ text: String,
+                           storageDelegate: NSTextContentStorageDelegate? = nil) throws -> (NSWindow, LeafEditor) {
     _ = NSApplication.shared
     let url = URL(fileURLWithPath: "/tmp/Leaf-test.\(suffix)")
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 600),
                           styleMask: [.titled, .resizable], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
+    window.isRestorable = false
+    window.tabbingMode = .disallowed
+    window.animationBehavior = .none
     let root = try #require(window.contentView)
     let scroll = LeafScroll(frame: root.bounds)
     scroll.autoresizingMask = [.width, .height]
     root.addSubview(scroll)
     let editor = LeafEditor(usingTextLayoutManager: true)
     editor.install(in: window, root: root, scroll: scroll, modeID: Mode.detect(url), preview: 0)
+    if let storageDelegate {
+        let storage = try #require(editor.textLayoutManager?.textContentManager as? NSTextContentStorage)
+        storage.delegate = storageDelegate
+    }
     editor.replaceContents(with: try Source(Data(text.utf8)))
+    // Establish focus and the first viewport without starting a window event loop.
+    window.initialFirstResponder = editor
+    window.makeFirstResponder(editor)
+    root.layoutSubtreeIfNeeded()
+    window.displayIfNeeded()
+    CATransaction.flush()
+    editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
     return (window, editor)
 }
 

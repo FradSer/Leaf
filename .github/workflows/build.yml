@@ -49,8 +49,8 @@ jobs:
       - name: Run CLI and Swift tests
         run: |
           ./Tools/Test-CLI.sh
-          xcrun swift test -c debug --only-use-versions-from-resolved-file --no-parallel --jobs 3
-          xcrun swift test -c release --only-use-versions-from-resolved-file --no-parallel --jobs 3
+          /bin/zsh -f .github/scripts/test.zsh debug
+          /bin/zsh -f .github/scripts/test.zsh release
       - name: Build, check both bundles and verify the archives
         id: package
         run: /bin/zsh -f .github/scripts/package.zsh
@@ -65,10 +65,10 @@ jobs:
           retention-days: 14
 
   compatibility:
-    name: Open the packaged app on macOS 26
+    name: Test the packaged app and source on macOS 26
     needs: build
     runs-on: macos-26
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -103,6 +103,9 @@ jobs:
           path: results/
           if-no-files-found: error
           retention-days: 14
+      - name: Run Swift tests from the source archive
+        working-directory: Leaf
+        run: /bin/zsh -f .github/scripts/test.zsh debug
 
   sign:
     name: Sign and notarize
