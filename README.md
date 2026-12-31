@@ -10,7 +10,9 @@ Leaf is a native UTF-8 text editor for macOS 26 and later. It includes Markdown 
 
 ## 在 Mac 上运行
 
-使用完整 Xcode 从源码构建，无需开启截图。已发布的 0.2.3 预构建包适用于 Apple 芯片 Mac，采用临时签名，未经公证。建议按下列步骤在本机编译。
+使用 Apple 芯片且运行 macOS 26 或更高版本的 Mac 可直接[下载 Leaf 0.2.4](https://github.com/FradSer/Leaf/releases/download/v0.2.4/Leaf-0.2.4-arm64.zip)。解压后将 `Leaf.app` 拖到「应用程序」文件夹。正式版已使用 Developer ID 签名并通过 Apple 公证。[校验下载文件](https://github.com/FradSer/Leaf/releases/download/v0.2.4/SHA256SUMS) · [构建与公证记录](https://github.com/FradSer/Leaf/actions/runs/52930989065)
+
+如需从源码构建，先安装完整版 Xcode。以下命令使用本机临时签名，无需屏幕录制权限。
 
 ```sh
 git clone https://github.com/FradSer/Leaf.git
@@ -61,7 +63,7 @@ leaf -- -draft.txt
 1. 完整解压工程。在已登录的图形桌面使用 Xcode 26 或更新版本，需 Swift 6.2 及以上版本。首次构建需要联网获取 `Package.resolved` 锁定的 [MermaidKit 2.13.0](https://github.com/2389-research/MermaidKit/tree/v2.13.0)。安装完整 Xcode 后可编译应用图标。
 2. 双击 `Build-and-Capture.command`，或在工程目录运行 `/bin/zsh ./Build-and-Capture.command`。脚本先构建 Release、签名、自检，再启动 Leaf 并打开两份示例副本。截图期间请保持窗口打开。
 3. 在 `build/Screenshots` 查看 `Leaf-Light.png` 和 `Leaf-Dark.png`。脚本检查窗口、TextKit 2、`NSGlassEffectView` 以及正文与控件的边界，用 ScreenCaptureKit 只截取当前进程的两扇示例窗口。普通启动不会截图。
-4. 日常打开 `build/Leaf.app`。应用使用本机临时签名，尚未公证分发。编辑后按 `⌘S` 保存。
+4. 打开本机构建的 `build/Leaf.app`，编辑后按 `⌘S` 保存。
 
 运行 `/bin/zsh ./Build-and-Capture.command --gallery` 可截取 15 张示例窗口，包含 Markdown 源码、阅读、并排预览、内嵌图表、Swift、纯文本、JSON、四种 Mermaid 视图、GeoJSON、TopoJSON 和 STL。需要可用的 Metal 设备，底图由系统地图服务加载。脚本只使用随应用提供的示例副本，结束时保留 Markdown 和 Swift 窗口。
 
