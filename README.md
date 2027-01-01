@@ -1,4 +1,4 @@
-# Leaf 0.2.5
+# Leaf 0.2.6
 
 适用于 macOS 26 及以上版本的原生文本编辑器。编辑区使用 Swift、AppKit 与 TextKit 2，正文和行号可滚动至窗口下沿，透过右下角的 Liquid Glass 控件仍能看到文字。
 
@@ -23,9 +23,9 @@ open build/Leaf.app
 
 ## 界面语言 · Language
 
-从当前源码构建的 Leaf 支持简体中文和英语，默认遵循 macOS 的首选语言顺序，无匹配时使用英语。按 `⌘,`，点按「语言与地区…」，在「应用程序」中添加或选取 Leaf，选择语言后重新打开 Leaf。文稿内容和文件名不会改变。`leaf --help` 和终端错误提示跟随终端语言。
+Leaf 支持简体中文和英语，默认遵循 macOS 的首选语言顺序，无匹配时使用英语。按 `⌘,`，点按「语言与地区…」，在「应用程序」中添加或选取 Leaf，选择语言后重新打开 Leaf。文稿内容和文件名不会改变。`leaf --help` 和终端错误提示跟随终端语言。
 
-Source builds support English and Simplified Chinese. Leaf follows your macOS language preferences and falls back to English. To change only Leaf, press `⌘,` and click **Language & Region…**. Under **Applications**, add or select Leaf, choose a language, then reopen Leaf. The `leaf` command uses your terminal’s language for help and errors.
+Leaf supports English and Simplified Chinese. Leaf follows your macOS language preferences and falls back to English. To change only Leaf, press `⌘,` and click **Language & Region…**. Under **Applications**, add or select Leaf, choose a language, then reopen Leaf. The `leaf` command uses your terminal’s language for help and errors.
 
 ## 在终端中使用 leaf
 
