@@ -1,16 +1,16 @@
-# Leaf 0.2.4
+# Leaf 0.2.5
 
-适用于 macOS 26 及以上版本的原生文本编辑器。编辑区使用 Swift、AppKit 与 TextKit 2，工具栏和右下角的文件控件使用系统 Liquid Glass。
+适用于 macOS 26 及以上版本的原生文本编辑器。编辑区使用 Swift、AppKit 与 TextKit 2，正文和行号可滚动至窗口下沿，透过右下角的 Liquid Glass 控件仍能看到文字。
 
 [官网与性能实测](https://leaf.frad.me/) · [下载与版本说明](https://github.com/FradSer/Leaf/releases) · [构建记录](https://github.com/FradSer/Leaf/actions/workflows/build.yml) · [反馈问题](https://github.com/FradSer/Leaf/issues)
 
 Leaf is a native UTF-8 text editor for macOS 26 and later. It includes Markdown reading, a live split preview, four diagram formats and 14 color themes. The interface is in Simplified Chinese. The app identifier is `leaf.frad.me`. [Open files from Terminal](https://leaf.frad.me/en/#terminal).
 
-![Leaf editing Markdown on macOS](Tools/Fixtures/Leaf-Light.png)
+![Leaf showing Markdown source and live preview on macOS](Tools/Fixtures/Leaf-Light.png)
 
 ## 在 Mac 上运行
 
-使用 Apple 芯片且运行 macOS 26 或更高版本的 Mac 可直接[下载 Leaf 0.2.4](https://github.com/FradSer/Leaf/releases/download/v0.2.4/Leaf-0.2.4-arm64.zip)。解压后将 `Leaf.app` 拖到「应用程序」文件夹。正式版已使用 Developer ID 签名并通过 Apple 公证。[校验下载文件](https://github.com/FradSer/Leaf/releases/download/v0.2.4/SHA256SUMS) · [构建与公证说明](https://github.com/FradSer/Leaf/releases/tag/v0.2.4#installation-and-verification)
+使用 Apple 芯片且运行 macOS 26 或更高版本的 Mac 可直接[下载 Leaf](https://github.com/FradSer/Leaf/releases/latest)。解压后将 `Leaf.app` 拖到「应用程序」文件夹。正式版已使用 Developer ID 签名并通过 Apple 公证。[校验下载文件](https://github.com/FradSer/Leaf/releases/latest/download/SHA256SUMS) · [构建与公证说明](https://github.com/FradSer/Leaf/releases/latest#installation-and-verification)
 
 如需从源码构建，先安装完整版 Xcode。以下命令使用本机临时签名，无需屏幕录制权限。
 
