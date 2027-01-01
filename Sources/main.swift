@@ -62,7 +62,7 @@ enum DemoSession {
             try message.write(to: readyURL, atomically: true, encoding: .utf8)
             LeafCapture.start(readyURL: readyURL)
         } catch {
-            let detail = "准备 Leaf 示例窗口失败。\n" + error.localizedDescription
+            let detail = String(localized: "Couldn’t open the sample windows.\n") + error.localizedDescription
             try? detail.write(to: session.appendingPathComponent("error.txt"), atomically: true, encoding: .utf8)
             NSLog("%@", detail)
         }
@@ -77,7 +77,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         settings?.showWindow(sender)
     }
     @objc func showTerminalHelp(_ sender: Any?) {
-        NSWorkspace.shared.open(URL(string: "https://leaf.frad.me/#terminal")!)
+        let url = Bundle.main.preferredLocalizations.first == "zh-Hans"
+            ? "https://leaf.frad.me/#terminal" : "https://leaf.frad.me/en/#terminal"
+        NSWorkspace.shared.open(URL(string: url)!)
     }
     @objc private func fontsChanged(_ note: Notification) {
         // A temporarily deactivated font should come back when re-enabled.
@@ -103,7 +105,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 if CommandLine.arguments.contains("--check") {
     do { try selfCheck() }
     catch {
-        print("Leaf 自检失败　" + error.localizedDescription)
+        print(String(localized: "Leaf self-check failed. ") + error.localizedDescription)
         exit(1)
     }
     exit(0)

@@ -14,7 +14,7 @@ struct Mode {
         self.words = words
     }
     static let all = [
-    Mode("纯文本", "txt text", "plain", "txt", ""),
+    Mode(String(localized: "Plain Text"), "txt text", "plain", "txt", ""),
     Mode("Markdown", "md markdown mdown mkd mdx", "md", "md", ""),
     Mode("Swift", "swift", "code", "swift", "actor associatedtype async await break case catch class default defer do else enum extension false fileprivate for func guard if import in init internal is let nil open override private protocol public return self static struct switch throws throw true try typealias var weak where while some any final mutating"),
     Mode("JavaScript", "js mjs cjs jsx", "code", "js", "async await break case catch class const default delete do else export extends false finally for from function if import in instanceof let new null of return static switch this throw true try typeof undefined var while yield"),
@@ -32,7 +32,7 @@ struct Mode {
     Mode("CSS", "css scss less", "css", "css", ""),
     Mode("SQL", "sql", "sql", "sql", "select distinct insert delete update create from order where join group by limit as and or on into values true false null having asc desc set table left right inner case when then end"),
     Mode("CSV / TSV", "csv tsv", "data", "csv", ""),
-    Mode("日志", "log out", "log", "log", ""),
+    Mode(String(localized: "Log"), "log out", "log", "log", ""),
     Mode("Mermaid", "mermaid mmd", "mermaid", "mermaid", "graph flowchart sequenceDiagram stateDiagram classDiagram erDiagram mindmap pie gantt subgraph end participant actor loop alt else opt par note over title section style classDef direction LR RL TD TB BT"),
     Mode("GeoJSON", "geojson", "json", "geojson", ""),
     Mode("TopoJSON", "topojson", "json", "topojson", ""),

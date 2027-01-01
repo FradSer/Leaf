@@ -190,7 +190,9 @@ private let examples = URL(fileURLWithPath: #filePath).deletingLastPathComponent
     window.makeFirstResponder(editor)
     button.performClick(nil)
     #expect(abs(scroll.magnification * page.scale - 1) < 0.001)
-    #expect(button.title == "100%" && button.accessibilityLabel()?.contains("适合窗口") == true)
+    let action = String(localized: "Fit to Window (⌘0)")
+    #expect(button.title == "100%" && button.toolTip == action)
+    #expect(button.accessibilityLabel() == String(localized: "\(action), currently \(button.title)"))
     #expect(window.firstResponder === page || window.firstResponder === button)
     let reset = NSMenuItem(title: "", action: #selector(LeafEditor.scaleText(_:)), keyEquivalent: "0")
     reset.tag = 0

@@ -326,7 +326,7 @@ struct MarkdownStyle {
                     var value = plain.substring(with: part)
                     let image = attrs[.imageURL] as? URL
                     if let image, value == "\u{fffc}" {
-                        value = image.lastPathComponent.isEmpty ? "图片" : image.lastPathComponent
+                        value = image.lastPathComponent.isEmpty ? String(localized: "Image") : image.lastPathComponent
                     }
                     if let image, let url = localImage(image) {
                         let media = MarkdownMedia(.image(url, value), width: width - inset, ink: ink, source: sourceOffset)

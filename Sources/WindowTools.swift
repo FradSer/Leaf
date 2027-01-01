@@ -17,7 +17,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
     private weak var scroll: LeafScroll?
     private let format = NSPopUpButton(frame: .zero, pullsDown: false)
     private let marker = NSButton(title: "1 : 1", target: nil, action: nil)
-    private let outlineMenu = NSMenu(title: "文档大纲")
+    private let outlineMenu = NSMenu(title: String(localized: "Document Outline"))
     private let outlineID = NSToolbarItem.Identifier("Leaf.Sections")
     private let findID = NSToolbarItem.Identifier("Leaf.Find")
     private let diagramID = NSToolbarItem.Identifier("Leaf.Diagrams")
@@ -56,14 +56,15 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         format.isBordered = false
         format.controlSize = .small
         format.font = .systemFont(ofSize: 13, weight: .medium)
-        format.setAccessibilityLabel("文件模式")
-        format.toolTip = "切换显示模式，保留原文件名"
+        format.setAccessibilityLabel(String(localized: "File Mode"))
+        format.toolTip = String(localized: "Change the file mode without renaming the file")
         marker.isBordered = false
         marker.contentTintColor = .labelColor
         marker.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
         marker.target = editor
         marker.action = #selector(LeafEditor.jumpToLine(_:))
-        marker.setAccessibilityLabel("前往行")
+        marker.setAccessibilityLabel(String(localized: "Go to Line"))
+        updatePositionHelp(bom: editor.hasBOM, newline: editor.lineBreak)
         marker.setButtonType(.momentaryChange)
         let divider = NSBox()
         divider.boxType = .separator
@@ -277,9 +278,14 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         return true
     }
 
-    func updatePosition(_ position: String, help: String) {
+    func updatePosition(_ position: String) {
         if marker.title != position { marker.title = position }
-        if marker.toolTip != help { marker.toolTip = help }
+    }
+    func updatePositionHelp(bom: Bool, newline: String) {
+        let ending = newline == "\r\n" ? "CRLF" : (newline == "\r" ? "CR" : "LF")
+        let encoding = bom ? "UTF-8 BOM" : "UTF-8"
+        let hint = String(localized: "Line and UTF-16 column. Click to go to a line.")
+        marker.toolTip = "\(encoding) · \(ending)\n\(hint)"
     }
     private func updateMinimum(_ window: NSWindow) {
         let split = preview != nil || markdown?.split == true
@@ -327,18 +333,20 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
         if id == modesID {
-            let labels = ["编辑", "并排预览", "阅读", "图表"]
+            let labels = [String(localized: "Edit"), String(localized: "Side by Side"),
+                          String(localized: "Read"), String(localized: "Diagram")]
             let symbols = ["pencil", "rectangle.split.2x1", "book", "point.3.connected.trianglepath.dotted"]
             let images = zip(symbols, labels).map { NSImage(systemSymbolName: $0, accessibilityDescription: $1)! }
             let group = NSToolbarItemGroup(itemIdentifier: id, images: images, selectionMode: .selectOne,
                                             labels: labels, target: self, action: #selector(choosePresentation(_:)))
-            group.label = "Markdown 视图"
+            group.label = String(localized: "Markdown View")
             group.paletteLabel = group.label
-            group.toolTip = "切换 Markdown 视图"
+            group.toolTip = String(localized: "Switch Markdown views")
             group.selectedIndex = presentation
             group.isHidden = editor?.mode.style != "md"
             group.autovalidates = false
-            let help = ["编辑源码", "并排预览 (⌥⌘P)", "阅读 (⇧⌘R)", "图表预览 (⇧⌘V)"]
+            let help = [String(localized: "Edit Source"), String(localized: "Side by Side (⌥⌘P)"),
+                        String(localized: "Read (⇧⌘R)"), String(localized: "Diagram Preview (⇧⌘V)")]
             for (item, text) in zip(group.subitems, help) { item.toolTip = text }
             if flag { modeGroup = group }
             return group
@@ -350,25 +358,25 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
             drop.menu = outlineMenu
             drop.showsIndicator = false
             item = drop
-            (title, symbol, shortcut) = ("文档大纲", "list.bullet.indent", "")
+            (title, symbol, shortcut) = (String(localized: "Document Outline"), "list.bullet.indent", "")
         } else {
             item = NSToolbarItem(itemIdentifier: id)
             item.target = editor
             switch id {
             case diagramID:
-                (title, symbol, shortcut) = ("图表预览", "point.3.connected.trianglepath.dotted", "⇧⌘V")
+                (title, symbol, shortcut) = (String(localized: "Diagram Preview"), "point.3.connected.trianglepath.dotted", "⇧⌘V")
                 item.action = #selector(LeafEditor.toggleDiagrams(_:))
                 item.isHidden = editor?.mode.diagram == nil
                 item.style = preview == nil ? .plain : .prominent
                 if flag { diagramButton = item }
             case focusID:
-                (title, symbol, shortcut) = ("专注模式", "viewfinder", "⇧⌘D")
+                (title, symbol, shortcut) = (String(localized: "Focus Mode"), "viewfinder", "⇧⌘D")
                 item.action = #selector(LeafEditor.toggleFocusView(_:))
             case jumpID:
-                (title, symbol, shortcut) = ("前往行", "number", "⌘L")
+                (title, symbol, shortcut) = (String(localized: "Go to Line"), "number", "⌘L")
                 item.action = #selector(LeafEditor.jumpToLine(_:))
             case findID:
-                (title, symbol, shortcut) = ("查找", "magnifyingglass", "⌘F")
+                (title, symbol, shortcut) = (String(localized: "Find"), "magnifyingglass", "⌘F")
                 item.target = self
                 item.action = #selector(find(_:))
             default: return nil
@@ -390,7 +398,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         if let markdown, !markdown.split || editor.window?.firstResponder === markdown.reader { view = markdown.reader }
         else { view = editor }
         editor.window?.makeFirstResponder(view)
-        let command = NSMenuItem(title: "查找", action: nil, keyEquivalent: "")
+        let command = NSMenuItem(title: String(localized: "Find"), action: nil, keyEquivalent: "")
         command.tag = Int(NSTextFinder.Action.showFindInterface.rawValue)
         view.performTextFinderAction(command)
     }
@@ -403,7 +411,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         guard let text = editor.textStorage?.mutableString else { return }
         let entries = Section.outline(text, mode: editor.mode, lines: editor.lines)
         if entries.isEmpty {
-            let title = "没有可跳转的标题或符号"
+            let title = String(localized: "No headings or symbols")
             menu.addItem(withTitle: title, action: nil, keyEquivalent: "").isEnabled = false
         }
         let caret = markdown.flatMap { $0.split ? nil : $0.readingOffset } ?? editor.selectedRange().location
@@ -436,16 +444,17 @@ private final class PositionField: NSTextField {
 }
 
 extension NSWindow {
-    func askForPosition(_ title: String, label: String, current: Int, maximum: Int, go: @escaping (Int) -> Void) {
+    func askForPosition(_ title: String.LocalizationValue, label: String.LocalizationValue,
+                        current: Int, maximum: Int, go: @escaping (Int) -> Void) {
         let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = "输入 1 到 \(maximum) 之间的\(label)。"
+        alert.messageText = String(localized: title)
+        alert.informativeText = String(localized: "Enter a number from 1 to \(maximum).")
         let field = PositionField(frame: NSRect(x: 0, y: 0, width: 230, height: 26))
-        field.setAccessibilityLabel(label)
+        field.setAccessibilityLabel(String(localized: label))
         field.maximum = maximum
         field.stringValue = String(current)
-        field.confirm = alert.addButton(withTitle: "前往")
-        alert.addButton(withTitle: "取消")
+        field.confirm = alert.addButton(withTitle: String(localized: "Go"))
+        alert.addButton(withTitle: String(localized: "Cancel"))
         alert.accessoryView = field
         alert.window.initialFirstResponder = field
         alert.beginSheetModal(for: self) { result in

@@ -21,6 +21,7 @@ private let triangle = """
     defer { window.close() }
     let model = try STLDiagram(triangle)
     let view = try #require(model.makeView() as? STLView)
+    #expect(view.accessibilityLabel() == String(localized: "STL model, 1 triangle"))
     #expect(view.toolTip?.contains("⌥") == false)
     view.frame = NSRect(x: 0, y: 0, width: 300, height: 200)
     editor.addSubview(view)
@@ -59,8 +60,8 @@ private let triangle = """
     #expect(view.orientation.vector == home && view.zoom == 1)
     #expect(view.accessibilityValue() as? String == "100%")
     let actions = try #require(view.accessibilityCustomActions())
-    let rotate = try #require(actions.first { $0.name == "向上旋转" }?.handler)
-    let reset = try #require(actions.first { $0.name == "复位" }?.handler)
+    let rotate = try #require(actions.first { $0.name == String(localized: "Rotate Up") }?.handler)
+    let reset = try #require(actions.first { $0.name == String(localized: "Reset") }?.handler)
     #expect(rotate())
     #expect(view.orientation.vector != home)
     #expect(reset())
@@ -113,16 +114,17 @@ func checkSTL() throws {
     for _ in 0..<300 where current() == nil { try await Task.sleep(for: .milliseconds(5)) }
     let view = try #require(current())
     let actions = try #require(view.accessibilityCustomActions())
-    let rotate = try #require(actions.first { $0.name == "向上旋转" }?.handler)
-    let zoomIn = try #require(actions.first { $0.name == "放大" }?.handler)
+    let rotate = try #require(actions.first { $0.name == String(localized: "Rotate Up") }?.handler)
+    let zoomIn = try #require(actions.first { $0.name == String(localized: "Zoom In") }?.handler)
     try #require(rotate() && zoomIn())
     let orientation = view.orientation.vector, zoom = view.zoom
     editor.insertText("\n" + triangle, replacementRange: NSRange(location: triangle.utf16.count, length: 0))
-    for _ in 0..<300 where current()?.accessibilityLabel()?.contains("2 个三角面") != true {
+    let expected = String(localized: "STL model, \(2) triangles")
+    for _ in 0..<300 where current()?.accessibilityLabel() != expected {
         try await Task.sleep(for: .milliseconds(5))
     }
     let updated = try #require(current())
-    try #require(updated.accessibilityLabel()?.contains("2 个三角面") == true)
+    try #require(updated.accessibilityLabel() == expected)
     #expect(updated.orientation.vector == orientation)
     #expect(updated.zoom == zoom)
 }

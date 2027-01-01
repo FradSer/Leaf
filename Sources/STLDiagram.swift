@@ -11,10 +11,10 @@ struct STLDiagram: Sendable {
         var remaining = source[...]
         var line = 0
         func invalid(_ detail: String) -> NSError {
-            let prefix = line == 0 ? "STL" : "STL 第 \(line) 行"
+            let prefix = line == 0 ? "STL" : String(localized: "STL line \(line)")
             return NSError(domain: "Leaf.STL", code: 1, userInfo: [NSLocalizedDescriptionKey: "\(prefix) · \(detail)"])
         }
-        guard source.utf8.count <= 8 * 1024 * 1024 else { throw invalid("模型超过 8 MiB。") }
+        guard source.utf8.count <= 8 * 1024 * 1024 else { throw invalid(String(localized: "The model exceeds 8 MiB.")) }
         if remaining.first == "\u{feff}" { remaining.removeFirst() }
         let lineLimit = 4096
         func next() throws -> [Substring] {
@@ -30,7 +30,9 @@ struct STLDiagram: Sendable {
                     end = boundary ?? remaining.endIndex
                 }
                 let row = remaining[..<end]
-                guard row.utf8.count <= lineLimit else { throw invalid("单行超过 \(lineLimit) 字节。") }
+                guard row.utf8.count <= lineLimit else {
+                    throw invalid(String(localized: "The line exceeds \(lineLimit) bytes."))
+                }
                 if line.isMultiple(of: 1024) || row.utf8.count > 1024 { try Task.checkCancellation() }
                 remaining = remaining[end...].dropFirst()
                 let words = row.lowercased().split(maxSplits: 5, whereSeparator: \.isWhitespace)
@@ -44,7 +46,7 @@ struct STLDiagram: Sendable {
                   let x = Double(words[key.count]), let y = Double(words[key.count + 1]),
                   let z = Double(words[key.count + 2]),
                   Float(x).isFinite, Float(y).isFinite, Float(z).isFinite else {
-                throw invalid("需要 \(key.joined(separator: " ")) 和三个有限数值。")
+                throw invalid(String(localized: "Use “\(key.joined(separator: " "))” followed by three finite numbers."))
             }
             return SIMD3(x, y, z)
         }
@@ -54,33 +56,39 @@ struct STLDiagram: Sendable {
             let header = try next()
             guard let word = header.first else { break }
             if !inside {
-                guard word == "solid" else { throw invalid("模型应以 solid 开始。") }
+                guard word == "solid" else { throw invalid(String(localized: "The model must start with solid.")) }
                 inside = true
             } else if word == "endsolid" {
                 inside = false
             } else {
-                guard points.count < 150_000 else { throw invalid("模型超过 50,000 个三角面。") }
+                guard points.count < 150_000 else {
+                    throw invalid(String(localized: "The model has more than 50,000 triangles."))
+                }
                 // Some exporters emit zero normals. Use the vertex winding for lighting.
                 _ = try vector(header, after: ["facet", "normal"])
-                guard try next() == ["outer", "loop"] else { throw invalid("缺少 outer loop。") }
+                guard try next() == ["outer", "loop"] else { throw invalid(String(localized: "Missing outer loop.")) }
                 let i = points.count
                 for _ in 0..<3 { points.append(try vector(next(), after: ["vertex"])) }
                 // Test before scaling. Float rounding can make collinear points look valid.
                 guard simd_cross(points[i + 1] - points[i], points[i + 2] - points[i]) != .zero else {
-                    throw invalid("三角面的顶点重合或共线。")
+                    throw invalid(String(localized: "The triangle’s vertices overlap or lie on a single line."))
                 }
-                guard try next() == ["endloop"] else { throw invalid("三个顶点后需要 endloop。") }
-                guard try next() == ["endfacet"] else { throw invalid("缺少 endfacet。") }
+                guard try next() == ["endloop"] else {
+                    throw invalid(String(localized: "Add endloop after the three vertices."))
+                }
+                guard try next() == ["endfacet"] else { throw invalid(String(localized: "Missing endfacet.")) }
             }
         }
-        guard !inside else { throw invalid("模型缺少 endsolid。") }
-        guard !points.isEmpty else { throw invalid("模型没有三角面。") }
+        guard !inside else { throw invalid(String(localized: "Missing endsolid.")) }
+        guard !points.isEmpty else { throw invalid(String(localized: "The model has no triangles.")) }
         let center = points.reduce(.zero, +) / Double(points.count)
         let radius = points.reduce(0.0) { max($0, simd_distance($1, center)) }
         let mesh = points.map { SIMD3<Float>(($0 - center) / radius) }
         for i in stride(from: 0, to: mesh.count, by: 3) {
             let n = simd_cross(mesh[i + 1] - mesh[i], mesh[i + 2] - mesh[i])
-            guard simd_length_squared(n).isNormal else { throw invalid("第 \(i / 3 + 1) 个三角面过小，无法显示。") }
+            guard simd_length_squared(n).isNormal else {
+                throw invalid(String(localized: "Triangle \(i / 3 + 1) is too small to display."))
+            }
         }
         vertices = mesh
         // Prepare the pipeline once on the diagram worker. A GPU is optional for parsing.
@@ -123,9 +131,20 @@ private struct STLRenderer: Sendable {
 }
 
 final class STLView: MTKView {
-    private enum Command: String, CaseIterable {
-        case left = "向左旋转", right = "向右旋转", up = "向上旋转", down = "向下旋转"
-        case zoomIn = "放大", zoomOut = "缩小", reset = "复位"
+    private enum Command: CaseIterable {
+        case left, right, up, down, zoomIn, zoomOut, reset
+
+        var name: String {
+            switch self {
+            case .left: String(localized: "Rotate Left")
+            case .right: String(localized: "Rotate Right")
+            case .up: String(localized: "Rotate Up")
+            case .down: String(localized: "Rotate Down")
+            case .zoomIn: String(localized: "Zoom In")
+            case .zoomOut: String(localized: "Zoom Out")
+            case .reset: String(localized: "Reset")
+            }
+        }
     }
 
     private static let home = simd_quatf(angle: -1.05, axis: [1, 0, 0]) * simd_quatf(angle: 0.66, axis: [0, 0, 1])
@@ -140,7 +159,9 @@ final class STLView: MTKView {
             raw.baseAddress.flatMap { device.makeBuffer(bytes: $0, length: raw.count) }
         }) else { return false }
         model = (buffer, renderer)
-        setAccessibilityLabel("STL 模型，\(vertices.count / 3) 个三角面")
+        let count = vertices.count / 3
+        setAccessibilityLabel(count == 1 ? String(localized: "STL model, 1 triangle")
+                                         : String(localized: "STL model, \(count) triangles"))
         needsDisplay = true
         return true
     }
@@ -155,7 +176,7 @@ final class STLView: MTKView {
         setAccessibilityElement(true)
         setAccessibilityRole(.image)
         setAccessibilityCustomActions(Command.allCases.map { command in
-            NSAccessibilityCustomAction(name: command.rawValue) { [weak self] in
+            NSAccessibilityCustomAction(name: command.name) { [weak self] in
                 guard let self else { return false }
                 self.apply(command)
                 return true
@@ -170,8 +191,9 @@ final class STLView: MTKView {
     }
 
     private func updateHelp() {
-        let wheel = readingScroll == nil ? "滚动" : "按住 ⌥ 滚动"
-        toolTip = "拖动或按方向键旋转，\(wheel)、捏合或按 +/− 缩放，双击或按 0 复位"
+        toolTip = readingScroll == nil
+            ? String(localized: "Drag or use the arrow keys to rotate. Scroll, pinch, or press +/− to zoom. Double-click or press 0 to reset.")
+            : String(localized: "Drag or use the arrow keys to rotate. Option-scroll (⌥), pinch, or press +/− to zoom. Double-click or press 0 to reset.")
         setAccessibilityHelp(toolTip)
     }
 

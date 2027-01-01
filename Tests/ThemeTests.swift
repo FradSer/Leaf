@@ -14,17 +14,17 @@ import Testing
             return [light, dark].map { theme.ink(for: $0).name }
         }
         #expect(Theme(defaults: defaults) == Theme())
-        #expect(pair() == ["Leaf 晨光", "Leaf 暮色"])
+        #expect(pair() == [Ink.all[Ink.dawn].name, Ink.all[Ink.dusk].name])
         defaults.set(false, forKey: "lightAlt")
         defaults.set(true, forKey: "darkAlt")
-        #expect(pair() == ["云白", "深松"])
+        #expect(pair() == [Ink.all[0].name, Ink.all[3].name])
         defaults.set(3, forKey: "themeChoice")
         #expect(Theme(defaults: defaults).mode == .dark)
-        #expect(pair() == ["云白", "墨夜"])
+        #expect(pair() == [Ink.all[0].name, Ink.all[2].name])
         defaults.set(Int.min, forKey: "themeChoice")
         defaults.set(Int.min, forKey: "lightTheme")
         defaults.set(1, forKey: "darkTheme")
-        #expect(pair() == ["云白", "深松"])
+        #expect(pair() == [Ink.all[0].name, Ink.all[3].name])
         var theme = Theme(defaults: defaults)
         for (index, ink) in Ink.all.enumerated() {
             let previous = pair()
@@ -55,6 +55,11 @@ import Testing
         #expect(window.collectionBehavior.contains(.auxiliary))
         func descendants(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap { descendants($0) } }
         let views = descendants(try #require(window.contentView))
+        let language = try #require(views.compactMap { $0 as? NSButton }.first {
+            $0.title == String(localized: "Language & Region…")
+        })
+        #expect(language.isEnabled && language.action != nil)
+        #expect(language.toolTip?.contains("Leaf") == true)
         let mode = try #require(views.compactMap { $0 as? NSSegmentedControl }.first)
         #expect(mode.segmentCount == 3)
         #expect(mode.selectedSegment == Theme.current.mode.rawValue)

@@ -45,6 +45,14 @@ check -g -- "${names[@]}"
 check --background "./${names[1]}" "$work/${names[2]}" -- "${names[3]}" --help
 [[ $(./leaf -h) == *--background* && $(./leaf --help) == *--version* ]]
 [[ $(./leaf -v) == 'Leaf 9.8.7' && $(./leaf --version) == 'Leaf 9.8.7' ]]
+[[ $(LC_ALL= LC_MESSAGES= LANG=zh_CN.UTF-8 ./leaf -h) == *'显示此帮助'* ]]
+[[ $(LC_ALL= LC_MESSAGES=en_US.UTF-8 LANG=zh_CN.UTF-8 ./leaf --help) == *'Show this help'* ]]
+[[ $(LC_ALL=zh_CN.UTF-8 LC_MESSAGES=en_US.UTF-8 ./leaf --help) == *'显示此帮助'* ]]
+[[ $(LC_ALL=de_DE.UTF-8 ./leaf -h) == *'Show this help'* ]]
+if LC_ALL=zh_CN.UTF-8 ./leaf --unknown > output 2> error; then exit 1; fi
+[[ ! -s output && $(<error) == *'未知选项 --unknown'* ]]
+if LC_ALL=en_US.UTF-8 ./leaf --unknown > output 2> error; then exit 1; fi
+[[ ! -s output && $(<error) == *'Unknown option --unknown'* ]]
 
 /usr/bin/mkfifo pipe
 invalid=(missing docs pipe --unknown - '' "file://$work/shortcut")

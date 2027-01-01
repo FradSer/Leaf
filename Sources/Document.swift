@@ -54,7 +54,7 @@ struct Source {
         }
         guard let decoded else {
             throw NSError(domain: "Leaf", code: 1, userInfo: [NSLocalizedDescriptionKey:
-                "此文件含空字节或不是有效的 UTF-8 文本。为避免损坏内容，Leaf 没有打开它。"])
+                String(localized: "Leaf couldn’t open this file because it contains null bytes or invalid UTF-8 text.")])
         }
         text = decoded
         bom = prefix
@@ -119,7 +119,7 @@ final class Documents: NSDocumentController, NSMenuDelegate {
             item.target = self
         }
         if !urls.isEmpty { menu.addItem(.separator()) }
-        menu.addItem(withTitle: "清除菜单", action: #selector(clearRecentDocuments(_:)), keyEquivalent: "").target = self
+        menu.addItem(withTitle: String(localized: "Clear Menu"), action: #selector(clearRecentDocuments(_:)), keyEquivalent: "").target = self
     }
     @objc private func openRecent(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
@@ -273,7 +273,7 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
                     result = Result {
                         guard target == url, original.modified == date, Revision(target) == original else {
                             throw CocoaError(.fileWriteFileExists, userInfo: [NSURLErrorKey: url,
-                                NSLocalizedDescriptionKey: "文件已被其他程序更改。请检查磁盘上的版本。"])
+                                NSLocalizedDescriptionKey: String(localized: "Another app changed this file. Check the version on disk.")])
                         }
                         guard FileManager.default.isWritableFile(atPath: target.path) else { throw CocoaError(.fileWriteNoPermission) }
                         if recent == nil, self.backupFileURL != nil {
@@ -424,7 +424,7 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
               win.contentLayoutRect.contains(scroll.frame),
               !glass.isHidden, glass.bounds.width > 60, glass.bounds.height > 24,
               root.bounds.contains(glass.frame) else {
-            throw NSError(domain: "Leaf", code: 21, userInfo: [NSLocalizedDescriptionKey: "示例编辑区、工具栏或玻璃控件尚未就绪。"])
+            throw NSError(domain: "Leaf", code: 21, userInfo: [NSLocalizedDescriptionKey: String(localized: "The sample editor, toolbar, or glass controls aren’t ready.")])
         }
         if editor.mode.writing {
             editor.moveToOffset(editor.textStorage?.length ?? 0)

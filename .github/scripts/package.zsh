@@ -25,6 +25,9 @@ package() {
     test -s "$contents/Resources/Assets.car"
     test -s "$contents/Resources/Leaf.icns"
     test "$("$contents/SharedSupport/bin/leaf" --version)" = "Leaf $version"
+    [[ $("$contents/MacOS/Leaf" --check -AppleLanguages '(zh-Hans)') == 'Leaf 自检通过'* ]]
+    [[ $("$contents/MacOS/Leaf" --check -AppleLanguages '(en)') == 'Leaf passed all checks'* ]]
+    [[ $("$contents/MacOS/Leaf" --check -AppleLanguages '(fr)') == 'Leaf passed all checks'* ]]
     if [[ $kind == sandbox-adhoc ]]; then
         codesign -d --entitlements - --xml "$unpacked" 2>/dev/null > "$work/entitlements.plist"
         /usr/bin/python3 - "$work/entitlements.plist" <<'PY'

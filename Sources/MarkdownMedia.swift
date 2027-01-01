@@ -99,8 +99,8 @@ final class MediaView: NSView {
                         button.imageScaling = .scaleProportionallyUpOrDown
                         button.isBordered = false
                         button.pdfScale = scale
-                        button.toolTip = "在图表预览中缩放"
-                        button.setAccessibilityLabel("打开 Mermaid 图表")
+                        button.toolTip = String(localized: "Zoom in Diagram Preview")
+                        button.setAccessibilityLabel(String(localized: "Open Mermaid Diagram"))
                         view = button
                     case .map(let map): view = map.makeView(reusing: nil)
                     case .model(let model):
@@ -120,7 +120,7 @@ final class MediaView: NSView {
                 guard !Task.isCancelled else { return }
                 let message: String
                 switch content {
-                case .image(_, let alt): message = alt.isEmpty ? "无法显示图片" : alt
+                case .image(_, let alt): message = alt.isEmpty ? String(localized: "Couldn’t display image") : alt
                 case .diagram: message = error.localizedDescription
                 }
                 let label = NSTextField(wrappingLabelWithString: message)
@@ -155,7 +155,7 @@ final class MediaView: NSView {
             return
         }
         if expand == nil {
-            let button = NSButton(title: "放大图表", image: NSImage(systemSymbolName: "plus.magnifyingglass",
+            let button = NSButton(title: String(localized: "Zoom In on Diagram"), image: NSImage(systemSymbolName: "plus.magnifyingglass",
                 accessibilityDescription: nil)!, target: self, action: #selector(openDiagram))
             button.controlSize = .small
             button.bezelStyle = .glass

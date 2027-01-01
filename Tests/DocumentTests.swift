@@ -98,6 +98,21 @@ private func withFolder(_ body: (URL) async throws -> Void) async throws {
     }
 }
 
+@Test @MainActor func positionHelpFollowsTheLoadedDocument() throws {
+    let (window, editor) = try openEditor("txt", "Leaf\n")
+    defer { window.close() }
+    let root = try #require(window.contentView)
+    let glass = try #require(root.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+    let row = try #require(glass.contentView as? NSStackView)
+    let marker = try #require(row.arrangedSubviews.last as? NSButton)
+    let hint = String(localized: "Line and UTF-16 column. Click to go to a line.")
+    #expect(marker.toolTip == "UTF-8 · LF\n" + hint)
+    editor.replaceContents(with: try Source(Data("\u{feff}🌿\r\nLeaf".utf8)))
+    editor.moveToOffset(2)
+    #expect(marker.title == "1 : 3")
+    #expect(marker.toolTip == "UTF-8 BOM · CRLF\n" + hint)
+}
+
 @Test @MainActor func toolbarGroupsFollowTheDocumentAndExposeOptionalCommands() throws {
     let (window, editor) = try openEditor("md", "# Heading")
     defer { editor.cancelPreview(); window.close() }

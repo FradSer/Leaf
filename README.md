@@ -4,7 +4,7 @@
 
 [官网与性能实测](https://leaf.frad.me/) · [下载与版本说明](https://github.com/FradSer/Leaf/releases) · [构建记录](https://github.com/FradSer/Leaf/actions/workflows/build.yml) · [反馈问题](https://github.com/FradSer/Leaf/issues)
 
-Leaf is a native UTF-8 text editor for macOS 26 and later. It includes Markdown reading, a live split preview, four diagram formats and 14 color themes. The interface is in Simplified Chinese. The app identifier is `leaf.frad.me`. [Open files from Terminal](https://leaf.frad.me/en/#terminal).
+Leaf is a native UTF-8 text editor for macOS 26 and later. It includes Markdown reading, a live split preview, four diagram formats and 14 color themes. The app identifier is `leaf.frad.me`. [Open files from Terminal](https://leaf.frad.me/en/#terminal).
 
 ![Leaf showing Markdown source and live preview on macOS](Tools/Fixtures/Leaf-Light.png)
 
@@ -20,6 +20,12 @@ cd Leaf
 /bin/zsh ./Build-and-Capture.command --build-only
 open build/Leaf.app
 ```
+
+## 界面语言 · Language
+
+从当前源码构建的 Leaf 支持简体中文和英语，默认遵循 macOS 的首选语言顺序，无匹配时使用英语。按 `⌘,`，点按「语言与地区…」，在「应用程序」中添加或选取 Leaf，选择语言后重新打开 Leaf。文稿内容和文件名不会改变。`leaf --help` 和终端错误提示跟随终端语言。
+
+Source builds support English and Simplified Chinese. Leaf follows your macOS language preferences and falls back to English. To change only Leaf, press `⌘,` and click **Language & Region…**. Under **Applications**, add or select Leaf, choose a language, then reopen Leaf. The `leaf` command uses your terminal’s language for help and errors.
 
 ## 在终端中使用 leaf
 

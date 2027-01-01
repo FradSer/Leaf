@@ -1,14 +1,20 @@
 #!/bin/zsh -f
 setopt ERR_EXIT NO_UNSET
 
+integer chinese=0
+case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in
+    zh|zh[-_.@]*) chinese=1 ;;
+esac
+
 fail() {
-    print -ru2 -- "leaf · $1"
+    print -ru2 -- "leaf · ${argv[1 + chinese]}"
     exit 1
 }
 
 app=${0:P:h:h:h:h}
 plist="$app/Contents/Info.plist"
-[[ $app == *.app && -f $plist ]] || fail "Link to Contents/SharedSupport/bin/leaf inside Leaf.app."
+[[ $app == *.app && -f $plist ]] || fail "Link to Contents/SharedSupport/bin/leaf inside Leaf.app." \
+    "请将符号链接指向 Leaf.app 内的 Contents/SharedSupport/bin/leaf。"
 
 typeset -a flags files
 integer parseOptions=1
@@ -18,20 +24,29 @@ for file in "$@"; do
             --) parseOptions=0; continue ;;
             -g|--background) flags=(-g); continue ;;
             -h|--help)
-                print -r -- 'leaf [-g | --background] [--] [file ...]
+                if (( chinese )); then
+                    print -r -- 'leaf [-g | --background] [--] [文件 ...]
+打开 Leaf 或已有文件。使用 -g 可让当前应用保持在前台。
+文件名以短横线开头时，请在文件名前加上 --。
+  -h, --help       显示此帮助
+  -v, --version    显示 Leaf 版本'
+                else
+                    print -r -- 'leaf [-g | --background] [--] [file ...]
 Open Leaf or existing files. Use -g to keep the current app in front.
 Use -- before filenames beginning with a dash.
   -h, --help       Show this help
   -v, --version    Show the Leaf version'
+                fi
                 exit 0 ;;
             -v|--version)
                 version=$(/usr/bin/plutil -extract CFBundleShortVersionString raw -expect string "$plist")
                 print -r -- "Leaf $version"
                 exit 0 ;;
-            -*) fail "Unknown option $file. Use -- before filenames beginning with a dash." ;;
+            -*) fail "Unknown option $file. Use -- before filenames beginning with a dash." \
+                    "未知选项 $file。文件名以短横线开头时，请在文件名前加上 --。" ;;
         esac
     fi
-    [[ -f $file && -r $file ]] || fail "Expected a readable regular file — $file"
+    [[ -f $file && -r $file ]] || fail "Expected a readable regular file — $file" "请指定可读的普通文件 — $file"
     files+=("${file:P}")
 done
 exec /usr/bin/open "${flags[@]}" -a "$app" "${files[@]}"

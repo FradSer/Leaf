@@ -227,6 +227,7 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         }
         lineBreak = source.newline
         hasBOM = source.bom
+        tools.updatePositionHelp(bom: hasBOM, newline: lineBreak)
         hasLongLines = source.hasLongLines
         if hasLongLines && !wraps { wrap(true) }
         (textStorage as? PagedStorage)?.useLargePages = hasLongLines
@@ -254,15 +255,13 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
     }
     private func updatePosition() {
         let i = min(selectedRange().location, lines.length)
-        let ending = lineBreak == "\r\n" ? "CRLF" : (lineBreak == "\r" ? "CR" : "LF")
-        let encoding = hasBOM ? "UTF-8 BOM" : "UTF-8"
         let n = lines.line(at: i)
         if n != caretLine {
             caretLine = n
             ruler?.needsDisplay = true
         }
         let location = "\(n + 1) : \(i - lines.start(n) + 1)"
-        tools.updatePosition(location, help: "\(encoding) · \(ending)\n行号与 UTF-16 列号，点按跳转")
+        tools.updatePosition(location)
     }
     @objc private func themeChanged(_ note: Notification) {
         // Initial capture palettes give way to the user's first explicit choice.
@@ -673,7 +672,7 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
 
     @objc func jumpToLine(_ sender: Any?) {
         guard let window, canJumpToLine else { NSSound.beep(); return }
-        window.askForPosition("前往行", label: "行号", current: lines.line(at: selectedRange().location) + 1,
+        window.askForPosition("Go to Line", label: "Line Number", current: lines.line(at: selectedRange().location) + 1,
                               maximum: lines.count) { [weak self] number in
             guard let self, number <= lines.count else { return }
             moveToOffset(lines.start(number - 1))

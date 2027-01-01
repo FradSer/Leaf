@@ -7,11 +7,18 @@ import MermaidRender
 // sends the document through a Markdown-to-HTML conversion.
 final class DiagramPreview: PreviewPane {
     override var acceptsFirstResponder: Bool { true }
-    private let title = NSButton(title: "图表", target: nil, action: nil)
+    private let title = NSButton(title: String(localized: "Diagram"), target: nil, action: nil)
     private let detail = NSTextField(labelWithString: "")
     private let percentage = NSButton(title: "100%", target: nil, action: nil)
-    private let navigation = controls([("chevron.up", "上一张"), ("chevron.down", "下一张")])
-    private let zoom = controls([("minus", "缩小图表"), ("arrow.up.left.and.arrow.down.right", "适合窗口"), ("plus", "放大图表")])
+    private let navigation = controls([
+        ("chevron.up", String(localized: "Previous Diagram")),
+        ("chevron.down", String(localized: "Next Diagram"))
+    ])
+    private let zoom = controls([
+        ("minus", String(localized: "Zoom Out of Diagram")),
+        ("arrow.up.left.and.arrow.down.right", String(localized: "Fit to Window")),
+        ("plus", String(localized: "Zoom In on Diagram"))
+    ])
     private let canvas = NSView()
     private var blocks: [DiagramBlock] = []
     // Use the same bounded source page as the reader above the line-index
@@ -40,7 +47,7 @@ final class DiagramPreview: PreviewPane {
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.target = self
         title.action = #selector(reveal)
-        title.toolTip = "定位到图表源码"
+        title.toolTip = String(localized: "Show Diagram Source")
         title.cell?.lineBreakMode = .byTruncatingTail
         detail.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         detail.lineBreakMode = .byTruncatingTail
@@ -51,20 +58,20 @@ final class DiagramPreview: PreviewPane {
         percentage.widthAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
         percentage.isHidden = true
         percentage.action = #selector(VectorDiagram.toggleActualSize)
-        navigation.setAccessibilityLabel("切换图表")
-        zoom.setAccessibilityLabel("图表缩放")
+        navigation.setAccessibilityLabel(String(localized: "Switch Diagrams"))
+        zoom.setAccessibilityLabel(String(localized: "Diagram Zoom"))
         zoom.target = self
         zoom.action = #selector(scaleDiagram)
         zoom.isHidden = true
         navigation.target = self
         navigation.action = #selector(step)
-        let close = NSButton(image: NSImage(systemSymbolName: "xmark", accessibilityDescription: "关闭图表预览")!,
-                             target: editor, action: #selector(LeafEditor.toggleDiagrams(_:)))
+        let symbol = NSImage(systemSymbolName: "xmark", accessibilityDescription: String(localized: "Close Diagram Preview"))!
+        let close = NSButton(image: symbol, target: editor, action: #selector(LeafEditor.toggleDiagrams(_:)))
         close.isBordered = false
         close.contentTintColor = .labelColor
         close.widthAnchor.constraint(equalToConstant: 24).isActive = true
         close.heightAnchor.constraint(equalToConstant: 24).isActive = true
-        close.toolTip = "关闭图表预览 (⇧⌘V)"
+        close.toolTip = String(localized: "Close Diagram Preview (⇧⌘V)")
         let bar = NSStackView(views: [title, NSView(), detail, percentage, zoom, navigation, close])
         bar.spacing = 4
         for view in [bar, canvas] {
@@ -133,7 +140,7 @@ final class DiagramPreview: PreviewPane {
             guard !Task.isCancelled, let self, let editor, !editor.hasMarkedText() else { return }
             if editor.lines.isLarge {
                 guard editor.mode.style == "md", let storage = editor.textStorage else {
-                    showMessage("文件过大，图表预览已暂停。")
+                    showMessage(String(localized: "Diagram preview is paused because this file is too large."))
                     return
                 }
                 sourcePage = MarkdownPage(storage.mutableString, near: editor.selectedRange().location)
@@ -148,9 +155,11 @@ final class DiagramPreview: PreviewPane {
             }
             guard !blocks.isEmpty else {
                 if sourcePage == nil {
-                    showMessage("添加代码块即可预览图表", hint: "支持 Mermaid、GeoJSON、TopoJSON 和 STL")
+                    showMessage(String(localized: "Add a code block to preview a diagram"),
+                                hint: String(localized: "Use Mermaid, GeoJSON, TopoJSON, or STL."))
                 } else {
-                    showMessage("当前页没有图表", hint: "将插入点移到图表代码块中即可预览。")
+                    showMessage(String(localized: "No diagrams on this page"),
+                                hint: String(localized: "Move the insertion point into a diagram code block to preview it."))
                 }
                 return
             }
@@ -268,7 +277,7 @@ final class DiagramPreview: PreviewPane {
                         view.contentView = CenteredClip(frame: view.bounds)
                         view.allowsMagnification = true
                         view.minMagnification = 0.001
-                        view.setAccessibilityLabel("Mermaid 图表")
+                        view.setAccessibilityLabel(String(localized: "Mermaid diagram"))
                         view.indicator = percentage
                         percentage.target = view
                         display(view, padding: 16)
@@ -287,12 +296,12 @@ final class DiagramPreview: PreviewPane {
                     sizePreview()
                     let previous = sameBlock ? canvas.subviews.first as? STLView : nil
                     guard let view = model.makeView(reusing: previous) else {
-                        showMessage("无法使用 Metal 显示此 STL 模型。")
+                        showMessage(String(localized: "Metal couldn’t display this STL model."))
                         return
                     }
-                    detail.stringValue = "拖动旋转 · 滚动缩放 · 双击复位"
+                    detail.stringValue = String(localized: "Drag to turn · Scroll to zoom")
                     detail.toolTip = view.toolTip
-                    detail.setAccessibilityLabel("模型操作")
+                    detail.setAccessibilityLabel(String(localized: "Model Controls"))
                     display(view)
                 }
             } catch {
@@ -307,7 +316,7 @@ final class DiagramPreview: PreviewPane {
         percentage.isHidden = true
         detail.isHidden = true
         if blocks.isEmpty {
-            title.title = "图表预览"
+            title.title = String(localized: "Diagram Preview")
             title.isEnabled = false
             navigation.isHidden = true
         }
@@ -319,7 +328,7 @@ final class DiagramPreview: PreviewPane {
             style.paragraphSpacing = 6
             let text = NSMutableAttributedString(string: message + "\n" + hint, attributes: [
                 .font: NSFont.systemFont(ofSize: 13), .paragraphStyle: style,
-                .foregroundColor: NSColor.labelColor.withAlphaComponent(0.72)
+                .foregroundColor: NSColor.secondaryLabelColor
             ])
             text.addAttributes([.font: NSFont.systemFont(ofSize: 15, weight: .semibold),
                                 .foregroundColor: NSColor.labelColor],
@@ -365,19 +374,20 @@ enum RenderedDiagram: Sendable {
         switch kind {
         case .mermaid:
             guard source.utf8.count <= 128 * 1024 else {
-                throw NSError(domain: "Leaf", code: 26, userInfo: [NSLocalizedDescriptionKey: "Mermaid 图表超过 128 KiB。"])
+                let message = String(localized: "This Mermaid diagram exceeds 128 KiB.")
+                throw NSError(domain: "Leaf", code: 26, userInfo: [NSLocalizedDescriptionKey: message])
             }
             guard let pdf = FlowchartPDF.page(source, theme: theme) else {
                 let issue = MermaidParser.diagnose(source).first
                 let message: String
                 if source.count > MermaidParser.maxTextSize {
-                    message = "Mermaid 图表最多支持 \(MermaidParser.maxTextSize) 个字符。"
+                    message = String(localized: "Mermaid diagrams can contain up to \(MermaidParser.maxTextSize) characters.")
                 } else if issue?.message.contains("MermaidParser.maxEdges") == true {
-                    message = "Mermaid 流程图最多支持 \(MermaidParser.maxEdges) 条边。"
+                    message = String(localized: "Mermaid flowcharts can have up to \(MermaidParser.maxEdges) edges.")
                 } else if let line = issue?.line {
-                    message = "Mermaid 第 \(line) 行 · 请检查图表类型与语法。"
+                    message = String(localized: "Mermaid line \(line) · Check the diagram type and syntax.")
                 } else {
-                    message = "无法绘制 Mermaid 图表，请检查图表类型与语法。"
+                    message = String(localized: "Leaf couldn’t draw this Mermaid diagram. Check the diagram type and syntax.")
                 }
                 throw NSError(domain: "Leaf", code: 27, userInfo: [NSLocalizedDescriptionKey: message])
             }
@@ -411,9 +421,10 @@ private final class VectorDiagram: NSScrollView {
         if percent != shownPercent {
             shownPercent = percent
             indicator.title = percent == 0 ? "<1%" : "\(percent)%"
-            let action = atTarget ? "适合窗口 (⌘0)" : "图表实际大小 (100%)"
+            let action = atTarget ? String(localized: "Fit to Window (⌘0)")
+                                  : String(localized: "Actual Diagram Size (100%)")
             indicator.toolTip = action
-            indicator.setAccessibilityLabel("\(action)，当前 \(indicator.title)")
+            indicator.setAccessibilityLabel(String(localized: "\(action), currently \(indicator.title)"))
         }
     }
 
@@ -492,7 +503,7 @@ final class MermaidPage: NSView, NSMenuItemValidation {
         let content = page.bounds(for: .mediaBox).insetBy(dx: trim, dy: trim)
         super.init(frame: CGRect(origin: .zero, size: content.size))
         setBoundsOrigin(content.origin)
-        setAccessibilityLabel("Mermaid 图表")
+        setAccessibilityLabel(String(localized: "Mermaid diagram"))
     }
     required init?(coder: NSCoder) { nil }
     override var acceptsFirstResponder: Bool { true }

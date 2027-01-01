@@ -7,44 +7,58 @@ private final class SettingsWindow: NSWindow {
 /// AppDelegate creates this window only the first time Settings is invoked.
 @MainActor
 final class SettingsController: NSWindowController {
-    private let mode = NSSegmentedControl(labels: ["跟随系统", "浅色", "深色"], trackingMode: .selectOne,
-                                          target: nil, action: nil)
+    private static let languageHelp = String(localized: "Under Applications, add or select Leaf, choose a language, then reopen Leaf.")
+    private let mode = NSSegmentedControl(
+        labels: [String(localized: "Automatic"), String(localized: "Light"), String(localized: "Dark")],
+        trackingMode: .selectOne, target: nil, action: nil)
     private let light = ThemeColumn(dark: false)
     private let dark = ThemeColumn(dark: true)
     private let mono = NSPopUpButton(frame: .zero, pullsDown: false)
     private var fonts = [MonoFont]()
-    private let reset = NSButton(title: "恢复默认设置", target: nil, action: nil)
+    private let reset = NSButton(title: String(localized: "Restore Defaults"), target: nil, action: nil)
 
     init() {
         let window = SettingsWindow(contentRect: .zero, styleMask: [.titled, .closable],
                                     backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = "设置"
+        window.title = String(localized: "Settings")
         window.collectionBehavior = [.auxiliary, .fullScreenAuxiliary]
         window.tabbingMode = .disallowed
         window.isRestorable = false
         window.isReleasedWhenClosed = false
 
-        mode.setAccessibilityLabel("外观")
-        mono.setAccessibilityLabel("等宽字体")
-        mono.toolTip = "用于代码编辑、行号及 Markdown 阅读中的代码"
+        let language = Bundle.main.preferredLocalizations.first ?? "en"
+        let name = Locale(identifier: language).localizedString(forIdentifier: language) ?? language
+        let current = NSTextField(labelWithString: name)
+        current.textColor = .secondaryLabelColor
+        let changeLanguage = NSButton(title: String(localized: "Language & Region…"),
+                                      target: self, action: #selector(openLanguageSettings))
+        changeLanguage.toolTip = Self.languageHelp
+        let languageRow = NSStackView(views: [NSTextField(labelWithString: String(localized: "App Language")),
+                                              NSView(), current, changeLanguage])
+        let appearance = String(localized: "Appearance")
+        let font = String(localized: "Monospaced Font")
+        mode.setAccessibilityLabel(appearance)
+        mono.setAccessibilityLabel(font)
+        mono.toolTip = String(localized: "Used for code, line numbers, and code blocks in Markdown")
         mono.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         for control in [mode, mono, light.picker, dark.picker, reset] {
             control.target = self
             control.action = #selector(change(_:))
         }
-        let header = NSStackView(views: [NSTextField(labelWithString: "外观"), NSView(), mode])
-        let fontRow = NSStackView(views: [NSTextField(labelWithString: "等宽字体"), NSView(), mono])
+        let header = NSStackView(views: [NSTextField(labelWithString: appearance), NSView(), mode])
+        let fontRow = NSStackView(views: [NSTextField(labelWithString: font), NSView(), mono])
         let themes = NSStackView(views: [light, dark])
         themes.spacing = 16
         themes.distribution = .fillEqually
         let footer = NSStackView(views: [NSView(), reset])
-        let form = NSStackView(views: [header, fontRow, themes, footer])
+        let rows = [languageRow, header, fontRow, themes, footer]
+        let form = NSStackView(views: rows)
         form.orientation = .vertical
         form.alignment = .leading
         form.spacing = 20
         form.edgeInsets = NSEdgeInsets(top: 18, left: 22, bottom: 20, right: 22)
-        for row in [header, fontRow, themes, footer] {
+        for row in rows {
             row.widthAnchor.constraint(equalToConstant: 474).isActive = true
         }
         mono.widthAnchor.constraint(equalTo: dark.widthAnchor).isActive = true
@@ -56,6 +70,16 @@ final class SettingsController: NSWindowController {
     }
 
     required init?(coder: NSCoder) { nil }
+
+    // macOS owns per-app language selection, including the native document and save panels.
+    @objc private func openLanguageSettings() {
+        let url = URL(string: "x-apple.systempreferences:com.apple.Localization-Settings.extension")!
+        guard !NSWorkspace.shared.open(url), let window else { return }
+        let alert = NSAlert()
+        alert.messageText = String(localized: "Open System Settings, then choose General → Language & Region.")
+        alert.informativeText = Self.languageHelp
+        alert.beginSheetModal(for: window)
+    }
 
     func reloadFonts() {
         fonts = MonoFont.installed()
@@ -93,7 +117,7 @@ private final class ThemeColumn: NSStackView {
 
     init(dark: Bool) {
         super.init(frame: .zero)
-        let name = dark ? "深色主题" : "浅色主题"
+        let name = dark ? String(localized: "Dark Theme") : String(localized: "Light Theme")
         let heading = NSTextField(labelWithString: name)
         heading.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .medium)
         picker.setAccessibilityLabel(name)
@@ -140,7 +164,7 @@ private final class ThemeColumn: NSStackView {
         picker.selectItem(withTag: index)
         let ink = Ink.all[index]
         preview.fillColor = ink.colors[0]
-        let source = "// 深圳湾\nlet tide: Double = 1.42\nlet wind = \"东北\"\nprint(tide, wind)"
+        let source = String(localized: "// Shenzhen Bay\nlet tide: Double = 1.42\nlet wind = \"NE\"\nprint(tide, wind)")
         // A font's line height and advance can vary even at the same point size.
         for size in stride(from: CGFloat(13), through: 9, by: -1) {
             code.attributedStringValue = ink.codeBlock(source, language: "swift", size: size, mono: mono)

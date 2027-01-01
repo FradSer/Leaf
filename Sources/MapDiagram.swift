@@ -20,7 +20,7 @@ struct MapDiagram: Sendable {
         try Task.checkCancellation()
         guard source.utf8.count <= 2_097_152 else { throw MapError.limit }
         guard let root = try? JSONSerialization.jsonObject(with: Data(source.utf8)) as? Object else {
-            throw MapError("请检查地图的 JSON 格式。")
+            throw MapError(String(localized: "Check the JSON format of the map."))
         }
         let reader = Reader()
         if topoJSON {
@@ -28,7 +28,7 @@ struct MapDiagram: Sendable {
         } else {
             try reader.read(root)
         }
-        guard !reader.features.isEmpty else { throw MapError("地图中没有可显示的几何对象。") }
+        guard !reader.features.isEmpty else { throw MapError(String(localized: "This map has no geometry to display.")) }
         features = reader.features
     }
 
@@ -77,8 +77,8 @@ struct MapDiagram: Sendable {
     private struct MapError: LocalizedError {
         let errorDescription: String?
         init(_ message: String) { errorDescription = message }
-        static let limit = MapError("地图过大，请减少几何对象或坐标数量。")
-        static let invalid = MapError("请检查地图的几何类型、坐标或弧段。")
+        static let limit = MapError(String(localized: "This map is too large. Reduce the number of shapes or coordinates."))
+        static let invalid = MapError(String(localized: "Check the geometry types, coordinates, and arcs in the map."))
     }
 
     private typealias Object = [String: Any]
@@ -98,11 +98,13 @@ struct MapDiagram: Sendable {
 
         func topology(_ root: Object) throws {
             guard root["type"] as? String == "Topology", let objects = root["objects"] as? [String: Object],
-                  let paths = root["arcs"] as? [Any] else { throw MapError("缺少 Topology、objects 或 arcs。") }
+                  let paths = root["arcs"] as? [Any] else {
+                throw MapError(String(localized: "The map is missing Topology, objects, or arcs."))
+            }
             if let t = root["transform"] {
                 guard let t = t as? Object, let scale = t["scale"] as? [NSNumber], scale.count == 2,
                       let translation = t["translate"] as? [NSNumber], translation.count == 2 else {
-                    throw MapError("TopoJSON 的 scale 和 translate 必须各含两个数字。")
+                    throw MapError(String(localized: "The TopoJSON scale and translate arrays must each contain two numbers."))
                 }
                 transform = try (pair(scale), pair(translation))
             }
@@ -157,7 +159,7 @@ struct MapDiagram: Sendable {
             case "Polygon": try polygon(paths)
             case "MultiPolygon":
                 for part in try array(paths) { try polygon(part) }
-            default: throw MapError("不支持的地图几何类型「\(type.prefix(40))」。")
+            default: throw MapError(String(localized: "Leaf doesn’t support the geometry type “\(type.prefix(40))”."))
             }
         }
 
@@ -168,14 +170,14 @@ struct MapDiagram: Sendable {
                 for reference in items {
                     guard let n = reference as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
                           let i = n as? Int, arcs.indices.contains(i < 0 ? ~i : i) else {
-                        throw MapError("TopoJSON 弧段编号无效。")
+                        throw MapError(String(localized: "The TopoJSON arc index is invalid."))
                     }
                     let arc = arcs[i < 0 ? ~i : i]
                     // Bound the expanded coordinates, including repeated references.
                     try consume(arc.count)
                     if let last = line.last {
                         guard same(last, i < 0 ? arc.last : arc.first) else {
-                            throw MapError("TopoJSON 相邻弧段的端点不一致。")
+                            throw MapError(String(localized: "Adjacent TopoJSON arcs must share an endpoint."))
                         }
                         line.removeLast()
                     }
@@ -185,9 +187,9 @@ struct MapDiagram: Sendable {
             } else {
                 line = try items.map { try coordinate(pair($0)) }
             }
-            guard line.count >= 2 else { throw MapError("线段至少需要两个坐标。") }
+            guard line.count >= 2 else { throw MapError(String(localized: "A line needs at least two coordinates.")) }
             if ring && (line.count < 4 || !same(line[0], line.last)) {
-                throw MapError("多边形至少需要四个坐标，且首尾必须相同。")
+                throw MapError(String(localized: "A polygon needs at least four coordinates. The first and last must match."))
             }
             return line
         }
@@ -210,14 +212,14 @@ struct MapDiagram: Sendable {
             var x = p.x, y = p.y
             if let t = transform {
                 guard x.rounded() == x, y.rounded() == y else {
-                    throw MapError("带 transform 的 TopoJSON 坐标必须为整数。")
+                    throw MapError(String(localized: "TopoJSON coordinates must be integers when using a transform."))
                 }
                 x = x * t.scale.x + t.translate.x
                 y = y * t.scale.y + t.translate.y
             }
             let point = CLLocationCoordinate2D(latitude: y, longitude: x)
             guard CLLocationCoordinate2DIsValid(point) else {
-                throw MapError("坐标应按经度、纬度排列，范围分别为 ±180° 和 ±90°。")
+                throw MapError(String(localized: "Enter longitude (±180°) first, then latitude (±90°)."))
             }
             return point
         }

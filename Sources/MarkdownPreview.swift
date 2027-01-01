@@ -54,7 +54,7 @@ final class MarkdownPreview: PreviewPane {
         reader.textContainer?.widthTracksTextView = false
         reader.textContainer?.lineFragmentPadding = 0
         reader.textLayoutManager?.delegate = reader
-        reader.setAccessibilityLabel("Markdown 阅读")
+        reader.setAccessibilityLabel(String(localized: "Markdown Reader"))
         scroll.documentView = reader
         scroll.contentView.postsBoundsChangedNotifications = true
         NotificationCenter.default.addObserver(reader, selector: #selector(ReadingText.viewportChanged),
@@ -69,7 +69,9 @@ final class MarkdownPreview: PreviewPane {
     required init?(coder: NSCoder) { nil }
 
     private func configureGlass() {
-        func button(_ symbol: String, _ help: String, _ action: Selector, _ control: NSButton = NSButton()) -> NSButton {
+        func button(_ symbol: String, _ label: String.LocalizationValue, _ action: Selector,
+                    _ control: NSButton = NSButton()) -> NSButton {
+            let help = String(localized: label)
             control.image = NSImage(systemSymbolName: symbol, accessibilityDescription: help)
             control.toolTip = help
             control.tag = symbol == "minus" ? -1 : 1
@@ -88,28 +90,28 @@ final class MarkdownPreview: PreviewPane {
         position.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
         position.isBordered = false
         position.contentTintColor = .labelColor
-        position.toolTip = "前往预览页"
+        position.toolTip = String(localized: "Go to Page")
         position.target = self
         position.action = #selector(goToPage)
-        row.addArrangedSubview(button("chevron.left", "上一页", #selector(turn(_:)), previous))
+        row.addArrangedSubview(button("chevron.left", "Previous Page", #selector(turn(_:)), previous))
         row.addArrangedSubview(position)
-        row.addArrangedSubview(button("chevron.right", "下一页", #selector(turn(_:)), next))
+        row.addArrangedSubview(button("chevron.right", "Next Page", #selector(turn(_:)), next))
         if !split {
-            row.addArrangedSubview(button("minus", "缩小文字", #selector(resizeText(_:))))
+            row.addArrangedSubview(button("minus", "Make Text Smaller", #selector(resizeText(_:))))
             reset.isBordered = false
             reset.contentTintColor = .labelColor
             reset.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
             reset.target = self
             reset.action = #selector(resizeText(_:))
-            reset.toolTip = "恢复实际大小"
+            reset.toolTip = String(localized: "Reset Text Size")
             row.addArrangedSubview(reset)
-            row.addArrangedSubview(button("plus", "放大文字", #selector(resizeText(_:))))
+            row.addArrangedSubview(button("plus", "Make Text Bigger", #selector(resizeText(_:))))
             let divider = NSBox()
             divider.boxType = .separator
             divider.widthAnchor.constraint(equalToConstant: 1).isActive = true
             divider.heightAnchor.constraint(equalToConstant: 14).isActive = true
             row.addArrangedSubview(divider)
-            row.addArrangedSubview(button("square.and.pencil", "返回编辑 (⇧⌘R)", #selector(toggleReading(_:))))
+            row.addArrangedSubview(button("square.and.pencil", "Back to Editor (⇧⌘R)", #selector(toggleReading(_:))))
         }
         scroll.installControls(row, in: self)
         updateControls()
@@ -124,9 +126,9 @@ final class MarkdownPreview: PreviewPane {
         previous.isEnabled = index > 0
         next.isEnabled = index + 1 < count
         position.title = "\(index + 1) / \(count)"
-        position.setAccessibilityLabel("前往预览页，当前第 \(index + 1) 页，共 \(count) 页")
+        position.setAccessibilityLabel(String(localized: "Go to page. Page \(index + 1) of \(count)."))
         reset.title = "\(Int((size / 18 * 100).rounded()))%"
-        reset.setAccessibilityLabel("恢复实际大小，当前 \(reset.title)")
+        reset.setAccessibilityLabel(String(localized: "Reset text size. Currently \(reset.title)."))
         scroll.showControls(paged || (!split && editor?.isInFocusMode != true))
         needsLayout = true
     }
@@ -250,7 +252,7 @@ final class MarkdownPreview: PreviewPane {
                 reader.updateMedia()
             } catch {
                 if !Task.isCancelled {
-                    reader.string = "无法预览此段 Markdown。"
+                    reader.string = String(localized: "Leaf couldn’t preview this section of Markdown.")
                     reader.hasMedia = false
                     reader.headings.removeAll()
                     anchors.removeAll()
@@ -346,7 +348,7 @@ final class MarkdownPreview: PreviewPane {
     }
     @objc private func goToPage() {
         guard let window, let page else { return }
-        window.askForPosition("前往预览页", label: "页码", current: pageIndex + 1,
+        window.askForPosition("Go to Page", label: "Page Number", current: pageIndex + 1,
                               maximum: page.count) { [weak self] number in
             self?.showPage(number - 1)
         }
