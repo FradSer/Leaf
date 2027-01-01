@@ -59,6 +59,45 @@ private func withFolder(_ body: (URL) async throws -> Void) async throws {
     }
 }
 
+@Test @MainActor func documentScrollsBehindGlassAndClearsItAtTheEnd() async throws {
+    try await withFolder { directory in
+        let line = "let title = \"Coastal walk and lighthouse\""
+        let source = String(repeating: line + "\n", count: 100) + line
+        let doc = try makeDocument(directory.appendingPathComponent("Tide.swift"), contents: Data(source.utf8))
+        defer { doc.close() }
+        let view = try #require(doc.editor)
+        let window = try #require(doc.presentationWindow)
+        let root = try #require(window.contentView)
+        let scroll = try #require(view.enclosingScrollView)
+        let glass = try #require(root.subviews.compactMap { $0 as? NSGlassEffectView }.first)
+        let ruler = try #require(scroll.verticalRulerView)
+        window.setContentSize(NSSize(width: 500, height: 360))
+        root.layoutSubtreeIfNeeded()
+        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        #expect(glass.style == .clear && !glass.isHidden)
+        #expect(scroll.frame.minY == root.bounds.minY)
+        #expect(scroll.frame.maxY == root.safeAreaRect.maxY)
+        #expect(scroll.contentInsets.bottom == 0)
+        #expect(view.convert(view.visibleRect, to: root).contains(glass.frame))
+        #expect(ruler.convert(ruler.bounds, to: root).minY == scroll.frame.minY)
+
+        view.moveToOffset(source.utf16.count)
+        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        let caret = view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)
+        #expect(caret.height > 0)
+        #expect(root.convert(window.convertFromScreen(caret), from: nil).minY > glass.frame.maxY)
+        view.toggleFocusView(nil)
+        #expect(glass.isHidden && scroll.contentView.contentInsets.bottom < glass.frame.minY)
+        view.toggleFocusView(nil)
+        #expect(!glass.isHidden && scroll.contentView.contentInsets.bottom >= glass.frame.maxY)
+        root.layoutSubtreeIfNeeded()
+        view.scroll(.zero)
+        view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        #expect(view.visibleRect.minY == 0)
+        #expect(view.selectedRange().location == source.utf16.count)
+    }
+}
+
 @Test @MainActor func toolbarGroupsFollowTheDocumentAndExposeOptionalCommands() throws {
     let (window, editor) = try openEditor("md", "# Heading")
     defer { editor.cancelPreview(); window.close() }
@@ -88,6 +127,19 @@ private func withFolder(_ body: (URL) async throws -> Void) async throws {
     #expect(modes.isHidden && diagram.isHidden)
     editor.selectMode(Mode.detect(URL(fileURLWithPath: "/tmp/example.mmd")))
     #expect(modes.isHidden && !diagram.isHidden)
+}
+
+@Test @MainActor func shortDocumentHasNoScrollableFooter() throws {
+    let (window, editor) = try openEditor("txt", "Hello")
+    defer { window.close() }
+    let clip = try #require(editor.enclosingScrollView?.contentView)
+    for focused in [false, true, false] {
+        if editor.isInFocusMode != focused { editor.toggleFocusView(nil) }
+        window.contentView?.layoutSubtreeIfNeeded()
+        editor.textLayoutManager?.textViewportLayoutController.layoutViewport()
+        editor.scroll(NSPoint(x: 0, y: editor.frame.height))
+        #expect(abs(clip.bounds.minY) <= 1)
+    }
 }
 
 @Test @MainActor func hiddenToolbarAndReadingControlsAreIndependentOfFocus() throws {

@@ -102,7 +102,7 @@ enum LeafCapture {
             }
         }
         guard pane.reader.string.hasPrefix("深圳湾"), pane.palette == editor.ink.name,
-              split || pane.subviews.contains(where: { ($0 as? NSGlassEffectView)?.style == .regular && !$0.isHidden })
+              split || pane.subviews.contains(where: { ($0 as? NSGlassEffectView)?.style == .clear && !$0.isHidden })
         else { throw CaptureFailure("Markdown 正文或玻璃控件未就绪。") }
         try await save(CGWindowID(window.windowNumber), name)
     }

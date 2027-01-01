@@ -6,7 +6,6 @@ final class MarkdownPreview: PreviewPane {
     let split: Bool
     let reader = ReadingText(usingTextLayoutManager: true)
     private let scroll = LeafScroll()
-    private let glass = NSGlassEffectView()
     private let previous = NSButton()
     private let next = NSButton()
     private let position = NSButton()
@@ -112,19 +111,7 @@ final class MarkdownPreview: PreviewPane {
             row.addArrangedSubview(divider)
             row.addArrangedSubview(button("square.and.pencil", "返回编辑 (⇧⌘R)", #selector(toggleReading(_:))))
         }
-        glass.style = .regular
-        #if compiler(>=6.4)
-        if #available(macOS 27, *) { glass.effectIsInteractive = true }
-        #endif
-        glass.cornerRadius = 19
-        glass.contentView = row
-        glass.translatesAutoresizingMaskIntoConstraints = false
-        addSubview(glass)
-        NSLayoutConstraint.activate([
-            glass.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -22),
-            glass.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -18),
-            glass.heightAnchor.constraint(equalToConstant: 38)
-        ])
+        scroll.installControls(row, in: self)
         updateControls()
     }
 
@@ -140,21 +127,20 @@ final class MarkdownPreview: PreviewPane {
         position.setAccessibilityLabel("前往预览页，当前第 \(index + 1) 页，共 \(count) 页")
         reset.title = "\(Int((size / 18 * 100).rounded()))%"
         reset.setAccessibilityLabel("恢复实际大小，当前 \(reset.title)")
-        glass.isHidden = !paged && (split || editor?.isInFocusMode == true)
+        scroll.showControls(paged || (!split && editor?.isInFocusMode != true))
         needsLayout = true
     }
 
     override func layout() {
         super.layout()
-        let bottom: CGFloat = glass.isHidden ? 0 : 68
-        scroll.frame = NSRect(x: 0, y: bottom, width: bounds.width,
-                              height: max(1, bounds.height - safeAreaInsets.top - bottom))
+        scroll.frame = NSRect(x: 0, y: 0, width: bounds.width,
+                              height: max(1, bounds.height - safeAreaInsets.top))
         let area = scroll.contentSize
         guard area.width > 100, area.height > 1 else { return }
         let inset = max(area.width < 520 ? 24 : 32, floor((area.width - max(640, min(804, size * 36))) / 2))
         let width = area.width - 2 * inset
         if abs(width - measure) > 0.5, page != nil, reflow == nil { reflow = reader.readingPosition }
-        reader.minSize = NSSize(width: area.width, height: max(1, area.height - 1))
+        reader.minSize = NSSize(width: area.width, height: scroll.minimumTextHeight)
         if reader.frame.width != area.width || reader.frame.height < reader.minSize.height {
             reader.setFrameSize(NSSize(width: area.width, height: max(reader.frame.height, reader.minSize.height)))
         }

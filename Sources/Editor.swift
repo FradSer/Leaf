@@ -17,6 +17,51 @@ extension NSTextView {
 }
 
 final class LeafScroll: NSScrollView {
+    private let glass = NSGlassEffectView()
+    private let glassHeight: CGFloat = 38
+    private let bottomMargin: CGFloat = 18
+    private(set) var endPadding: CGFloat = 0
+
+    func installControls(_ row: NSStackView, in pane: NSView) {
+        glass.style = .clear
+        #if compiler(>=6.4)
+        if #available(macOS 27, *) { glass.effectIsInteractive = true }
+        #endif
+        glass.cornerRadius = glassHeight / 2
+        glass.contentView = row
+        glass.translatesAutoresizingMaskIntoConstraints = false
+        pane.addSubview(glass, positioned: .above, relativeTo: self)
+        NSLayoutConstraint.activate([
+            glass.heightAnchor.constraint(equalToConstant: glassHeight),
+            glass.trailingAnchor.constraint(equalTo: pane.trailingAnchor, constant: -22),
+            glass.bottomAnchor.constraint(equalTo: pane.bottomAnchor, constant: -bottomMargin)
+        ])
+        showControls(true)
+    }
+
+    func showControls(_ visible: Bool) {
+        let bottom = visible ? glassHeight + bottomMargin + 12 : 0
+        guard bottom != endPadding else { return }
+        glass.isHidden = !visible
+        endPadding = bottom
+        tile()
+    }
+
+    override func tile() {
+        super.tile()
+        // A scroll-view inset clips the first paint behind the glass. Give
+        // only the clip view extra travel, preserving AppKit's ruler inset.
+        if contentView.contentInsets.bottom < endPadding {
+            contentView.contentInsets.bottom = endPadding
+        }
+    }
+
+    var minimumTextHeight: CGFloat { max(1, contentSize.height - contentView.contentInsets.bottom - 1) }
+
+    override var backgroundColor: NSColor {
+        didSet { glass.tintColor = backgroundColor.withAlphaComponent(0.45) }
+    }
+
     // AppKit can advance to the other pane before the find bar closes.
     // Keep the searched pane active without taking focus from other controls.
     override var isFindBarVisible: Bool {
@@ -73,7 +118,7 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         NSPoint(x: textContainerInset.width, y: textContainerInset.height)
     }
 
-    func install(in window: NSWindow, root: NSView, scroll: NSScrollView, modeID: Int, preview: Int?) {
+    func install(in window: NSWindow, root: NSView, scroll: LeafScroll, modeID: Int, preview: Int?) {
         previewInk = preview
         if let layout = textLayoutManager {
             layout.replace(documentStorage)
@@ -99,7 +144,7 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         scroll.documentView = self
         scroll.contentView.postsBoundsChangedNotifications = true
         scroll.contentView.postsFrameChangedNotifications = true
-        tools.install(self, window: window, root: root)
+        tools.install(self, window: window, root: root, scroll: scroll)
         documentStorage.colorSlice = { [weak self] text, range in
             self?.colorSlice(text, range) ?? text
         }
@@ -509,7 +554,7 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         scroll(NSPoint(x: -clip.contentInsets.left, y: y))
     }
     private func fitPage() {
-        guard let scroll = enclosingScrollView, let container = textContainer else { return }
+        guard let scroll = enclosingScrollView as? LeafScroll, let container = textContainer else { return }
         var size = scroll.contentSize
         if wraps && scroll.rulersVisible { size.width -= ruler?.ruleThickness ?? 0 }
         guard size.width > 0 else { return }
@@ -518,7 +563,7 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         let margin = prose && wraps ? proseInset : (scroll.rulersVisible ? 12 : 22)
         let inset = NSSize(width: margin, height: prose ? 30 : 22)
         if textContainerInset != inset { textContainerInset = inset }
-        let minimum = NSSize(width: size.width, height: max(0, size.height - 1))
+        let minimum = NSSize(width: size.width, height: scroll.minimumTextHeight)
         if minSize != minimum { minSize = minimum }
         if (wraps && frame.width != size.width) || frame.width < size.width || frame.height < minimum.height {
             setFrameSize(NSSize(width: wraps ? size.width : max(size.width, frame.width),
@@ -562,6 +607,26 @@ final class LeafEditor: NSTextView, NSToolbarItemValidation {
         setSelectedRange(target)
         revealSelection()
         if alignTop { alignDiagram(target) }
+    }
+
+    override func scrollRangeToVisible(_ range: NSRange) {
+        super.scrollRangeToVisible(range)
+        // TextKit can consider the insertion point visible under the controls.
+        // Use the selected segment's geometry without walking the document.
+        guard range.length == 0, range.location > 0, range == selectedRange(),
+              let scroll = enclosingScrollView as? LeafScroll, scroll.endPadding > 0,
+              let layout = textLayoutManager,
+              let target = layout.textSelections.first?.textRanges.first else { return }
+        var caret = NSRect.zero
+        layout.enumerateTextSegments(in: target, type: .standard, options: .rangeNotRequired) { _, rect, _, _ in
+            caret = rect
+            return false
+        }
+        caret.origin.y += textContainerOrigin.y
+        guard caret.height > 0, caret.maxY > visibleRect.maxY - scroll.endPadding else { return }
+        caret.origin.x += textContainerOrigin.x
+        if caret.maxY > bounds.maxY { layout.textViewportLayoutController.layoutViewport() }
+        scrollToVisible(caret)
     }
 
     func revealSelection() {

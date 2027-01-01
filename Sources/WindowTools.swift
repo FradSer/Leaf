@@ -14,7 +14,7 @@ private final class DocumentSplitView: NSSplitView {
 final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
     private weak var editor: LeafEditor?
     private weak var root: NSView?
-    private let glass = NSGlassEffectView()
+    private weak var scroll: LeafScroll?
     private let format = NSPopUpButton(frame: .zero, pullsDown: false)
     private let marker = NSButton(title: "1 : 1", target: nil, action: nil)
     private let outlineMenu = NSMenu(title: "文档大纲")
@@ -35,9 +35,10 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
     private var focusToolbar: NSToolbar?
     var isFocused: Bool { focusToolbar != nil }
 
-    func install(_ editor: LeafEditor, window: NSWindow, root: NSView) {
+    func install(_ editor: LeafEditor, window: NSWindow, root: NSView, scroll: LeafScroll) {
         self.editor = editor
         self.root = root
+        self.scroll = scroll
         outlineMenu.delegate = self
         // Captures and benchmarks must not read or rewrite the user's toolbar.
         let standalone = editor.previewInk != nil || Benchmark.input != nil
@@ -71,23 +72,12 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         row.alignment = .centerY
         row.spacing = 10
         row.edgeInsets = NSEdgeInsets(top: 4, left: 12, bottom: 4, right: 14)
-        glass.style = .regular
-        #if compiler(>=6.4)
-        if #available(macOS 27, *) { glass.effectIsInteractive = true }
-        #endif
-        glass.cornerRadius = 19
-        glass.contentView = row
-        glass.translatesAutoresizingMaskIntoConstraints = false
-        root.addSubview(glass)
         NSLayoutConstraint.activate([
             divider.widthAnchor.constraint(equalToConstant: 1),
             divider.heightAnchor.constraint(equalToConstant: 14),
-            marker.widthAnchor.constraint(greaterThanOrEqualToConstant: 48),
-            glass.heightAnchor.constraint(equalToConstant: 38),
-            glass.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -22),
-            glass.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -18)
+            marker.widthAnchor.constraint(greaterThanOrEqualToConstant: 48)
         ])
-        root.additionalSafeAreaInsets = NSEdgeInsets(top: 0, left: 0, bottom: 68, right: 0)
+        scroll.installControls(row, in: root)
     }
 
     func setMode(_ index: Int) {
@@ -218,8 +208,8 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
                 editor.scroll(NSPoint(x: visible.minX, y: floor(overflow / 2)))
             }
         } else {
-            editor.enclosingScrollView?.isHidden = true
-            glass.isHidden = true
+            scroll?.isHidden = true
+            scroll?.showControls(false)
             pane.frame = root.bounds
             pane.autoresizingMask = [.width, .height]
             root.addSubview(pane)
@@ -239,8 +229,8 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
             restoreEditor()
         } else {
             markdown.removeFromSuperview()
-            editor?.enclosingScrollView?.isHidden = false
-            glass.isHidden = isFocused
+            scroll?.isHidden = false
+            scroll?.showControls(!isFocused)
             editor?.window?.initialFirstResponder = editor
             editor?.window?.makeFirstResponder(editor)
             editor?.revealSelection()
@@ -316,8 +306,7 @@ final class WindowTools: NSObject, NSToolbarDelegate, NSMenuDelegate {
         if window.frame != frame && !window.styleMask.contains(.fullScreen) {
             window.setFrame(frame, display: true)
         }
-        glass.isHidden = isFocused || markdown?.split == false
-        root?.additionalSafeAreaInsets = NSEdgeInsets(top: 0, left: 0, bottom: isFocused ? 0 : 68, right: 0)
+        scroll?.showControls(!isFocused && markdown?.split != false)
         markdown?.updateControls()
         if let view = window.firstResponder as? NSView, !view.isHiddenOrHasHiddenAncestor,
            view.isDescendant(of: window.contentView ?? view) { return }

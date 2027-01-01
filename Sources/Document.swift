@@ -390,7 +390,7 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
         // Content insets alone still let text scroll under the window controls.
         NSLayoutConstraint.activate([
             scroll.topAnchor.constraint(equalTo: root.safeAreaLayoutGuide.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: root.safeAreaLayoutGuide.bottomAnchor),
+            scroll.bottomAnchor.constraint(equalTo: root.bottomAnchor),
             scroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: root.trailingAnchor)
         ])
@@ -419,8 +419,8 @@ final class LeafDocument: NSDocument, NSTextViewDelegate {
               editor.textStorage?.length ?? 0 > 0, editor.previewInk != nil,
               win.toolbar?.isVisible == true, let root = win.contentView,
               let glass = root.subviews.compactMap({ $0 as? NSGlassEffectView }).first,
-              glass.style == .regular, glass.contentView is NSStackView,
-              let scroll = editor.enclosingScrollView, !scroll.frame.intersects(glass.frame),
+              glass.style == .clear, glass.contentView is NSStackView,
+              let scroll = editor.enclosingScrollView, scroll.frame.contains(glass.frame),
               win.contentLayoutRect.contains(scroll.frame),
               !glass.isHidden, glass.bounds.width > 60, glass.bounds.height > 24,
               root.bounds.contains(glass.frame) else {
